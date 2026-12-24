@@ -10,6 +10,18 @@ Trình duyệt web nhẹ cho Linux Mint, sử dụng Python 3 + GTK3 + WebKit2GT
 - Tải xuống file
 - Persist cookies, localStorage, session
 
+### Tab riêng (Private Tab)
+- Tạo tab riêng bằng Ctrl+Shift+T hoặc nút toolbar (tooltip "Tab riêng")
+- Tab riêng sử dụng WebKit2.WebsiteDataManager ephemeral (is_ephemeral=True)
+- Cookies, localStorage chỉ tồn tại trong RAM và mất khi đóng tab
+- **Không** ghi vào history.json, **không** lưu trong tabs.json session restore
+- URL tab riêng **không** xuất hiện trong gợi ý thanh địa chỉ
+- Chặn quảng cáo và YouTube ad-skip vẫn hoạt động trên tab riêng
+- **Tự động đóng sau thời gian chờ không dùng** (chọn 5, 15, 30, 60 phút, mặc định 15)
+- Bất kỳ tương tác nào (click, phím, scroll, chuyển tab, load trang) đều reset timer
+- Label tab có prefix "🔒" và tooltip hiển thị thời gian còn lại
+- Khi hết thời gian chờ: đóng tab và hiện status "Đã đóng tab riêng sau X phút không dùng"
+
 ### Chặn quảng cáo
 - Chặn 91+ domain quảng cáo/tracking
 - YouTube ad-skip script (tự động seek qua quảng cáo)
@@ -31,12 +43,14 @@ Trình duyệt web nhẹ cho Linux Mint, sử dụng Python 3 + GTK3 + WebKit2GT
 ### Gợi ý địa chỉ (Address bar completion)
 - Gợi ý từ lịch sử và bookmarks khi gõ
 - Chọn bằng Enter hoặc click
+- Tab riêng không xuất hiện trong gợi ý
 
 ## Phím tắt
 
 | Phím | Chức năng |
 |------|-----------|
 | Ctrl+T | Tab mới |
+| Ctrl+Shift+T | Tab riêng (private tab) |
 | Ctrl+W | Đóng tab |
 | Ctrl+Tab | Tab tiếp theo |
 | Ctrl+Shift+Tab | Tab trước |
@@ -59,10 +73,10 @@ Tất cả dữ liệu nằm trong `~/.local/share/kbrowser/`:
 | File | Mô tả |
 |------|-------|
 | `cookies.sqlite` | Cookies |
-| `tabs.json` | Session tabs |
+| `tabs.json` | Session tabs (không lưu tab riêng) |
 | `settings.json` | Cài đặt (ad blocking) |
 | `bookmarks.json` | Dấu trang |
-| `history.json` | Lịch sử duyệt web |
+| `history.json` | Lịch sử duyệt web (không ghi tab riêng) |
 | `content-filters/` | Content filter cache |
 
 ## Cách xoá lịch sử
@@ -106,3 +120,4 @@ sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1
 
 - User agent Safari để YouTube phát video đúng cách (Chrome UA làm YouTube gửi format không tương thích)
 - Ad-skip script chỉ detect qua class `ad-showing` của player, seek 1 lần đến 1.5s trước khi hết quảng cáo để tránh player bị đen
+- Tab riêng: dữ liệu hoàn toàn trong RAM, không ghi disk, tự đóng sau thời gian chờ không dùng

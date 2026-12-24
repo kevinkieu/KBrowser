@@ -612,7 +612,10 @@ class KBrowser(Gtk.Window):
         self._setup_data_manager()
 
         # State
-        self.tabs = []  # List of (webview, label_box, close_btn)
+        # tabs: List of (webview, label_box, close_btn, favicon_img, title_label, private_metadata)
+        # private_metadata: None for normal tabs, or dict for private tabs:
+        #   {"timeout_minutes": int, "last_interaction": float, "timer_id": int, "data_manager": WebKit2.WebsiteDataManager}
+        self.tabs = []
         self.current_tab_idx = -1
         self.find_bar = None
         self.status_label = None
@@ -636,8 +639,8 @@ class KBrowser(Gtk.Window):
         self.bookmarks_overflow_menu = None
 
         # History completion
-        self.completion_store = None  # Gtk.ListStore: title, url, is_bookmark
-        self.completion = None  # Gtk.EntryCompletion
+        self.completion_store = None
+        self.completion = None
 
         # Star button guard: block handler during programmatic updates
         self._updating_star_state = False
@@ -853,7 +856,7 @@ class KBrowser(Gtk.Window):
         if self.compiled_filter is None:
             return
         
-        for webview, _, _, _, _ in self.tabs:
+        for webview, _, _, _, _, _ in self.tabs:
             self._add_filter_to_webview(webview)
 
     def _add_filter_to_webview(self, webview):
@@ -926,7 +929,7 @@ class KBrowser(Gtk.Window):
                 self._apply_filter_to_all_tabs()
             # Add YouTube script to all tabs
             if self.youtube_script:
-                for webview, _, _, _, _ in self.tabs:
+                for webview, _, _, _, _, _ in self.tabs:
                     self._add_youtube_script_to_webview(webview)
             self.status_label.set_text("Đã bật chặn quảng cáo")
             if not self.compiled_filter:
@@ -935,7 +938,7 @@ class KBrowser(Gtk.Window):
                 self.status_label.set_text("Đang biên dịch bộ lọc chặn quảng cáo...")
         else:
             # Remove filter and YouTube script from all tabs
-            for webview, _, _, _, _ in self.tabs:
+            for webview, _, _, _, _, _ in self.tabs:
                 self._remove_filter_from_webview(webview)
                 self._remove_youtube_script_from_webview(webview)
             self.status_label.set_text("Đã tắt chặn quảng cáo")
@@ -1019,6 +1022,12 @@ class KBrowser(Gtk.Window):
         new_tab_btn.set_tooltip_text("Tab mới (Ctrl+T)")
         new_tab_btn.connect("clicked", self._on_new_tab)
         toolbar.pack_start(new_tab_btn, False, False, 0)
+
+        # Private tab button
+        self.private_tab_btn = Gtk.Button.new_from_icon_name("folder-secret-symbolic", Gtk.IconSize.BUTTON)
+        self.private_tab_btn.set_tooltip_text("Tab riêng (Ctrl+Shift+T)")
+        self.private_tab_btn.connect("clicked", self._on_private_tab)
+        toolbar.pack_start(self.private_tab_btn, False, False, 0)
 
         # Bookmark star button
         self.bookmark_star_btn = Gtk.ToggleButton()
@@ -1150,6 +1159,10 @@ class KBrowser(Gtk.Window):
         key, mod = Gtk.accelerator_parse("<Ctrl>t")
         accel_group.connect(key, mod, Gtk.AccelFlags.VISIBLE, self._accel_new_tab)
 
+        # Ctrl+Shift+T: private tab
+        key, mod = Gtk.accelerator_parse("<Ctrl><Shift>t")
+        accel_group.connect(key, mod, Gtk.AccelFlags.VISIBLE, self._accel_private_tab)
+
         # Ctrl+W: close tab
         key, mod = Gtk.accelerator_parse("<Ctrl>w")
         accel_group.connect(key, mod, Gtk.AccelFlags.VISIBLE, self._accel_close_tab)
@@ -1264,7 +1277,8 @@ class KBrowser(Gtk.Window):
         # Add to notebook
         tab_idx = self.notebook.append_page(webview, label_box)
         webview.show()
-        self.tabs.append((webview, label_box, close_btn, favicon_img, title_label))
+        # tabs: (webview, label_box, close_btn, favicon_img, title_label, private_metadata)
+        self.tabs.append((webview, label_box, close_btn, favicon_img, title_label, None))
 
         # Apply ad blocking filter if enabled
         if self.ad_blocking_enabled and self.compiled_filter:
@@ -1439,12 +1453,275 @@ function doSearch(e) {{
 </html>
 """
 
+    def _on_private_tab(self, btn):
+        """Private tab button clicked."""
+        self._create_private_tab()
+
+    def _create_private_tab(self):
+        """Create a private tab with idle timeout dialog."""
+        # Show timeout selection dialog
+        dialog = Gtk.Dialog(
+            title="Tab riêng - Chọn thời gian chờ",
+            transient_for=self,
+            flags=Gtk.DialogFlags.MODAL
+        )
+        dialog.set_default_size(350, 180)
+        
+        content = dialog.get_content_area()
+        content.set_margin_start(16)
+        content.set_margin_end(16)
+        content.set_margin_top(16)
+        content.set_margin_bottom(16)
+        
+        label = Gtk.Label(label="Chọn thời gian không hoạt động để tự động đóng tab:")
+        label.set_margin_bottom(12)
+        content.pack_start(label, False, False, 0)
+        
+        # Timeout options
+        timeout_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.timeout_radio = {}
+        for minutes in [5, 15, 30, 60]:
+            radio = Gtk.RadioButton.new_with_label(None, f"{minutes} phút")
+            if minutes == 15:
+                radio.set_active(True)
+            self.timeout_radio[minutes] = radio
+            timeout_box.pack_start(radio, False, False, 0)
+        content.pack_start(timeout_box, False, False, 0)
+        
+        # Buttons
+        button_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        button_box.set_margin_top(16)
+        cancel_btn = Gtk.Button(label="Huỷ")
+        cancel_btn.connect("clicked", lambda b: dialog.destroy())
+        create_btn = Gtk.Button(label="Tạo tab")
+        create_btn.connect("clicked", lambda b: self._on_private_tab_create(dialog))
+        button_box.pack_end(create_btn, False, False, 0)
+        button_box.pack_end(cancel_btn, False, False, 0)
+        content.pack_end(button_box, False, False, 0)
+        
+        dialog.show_all()
+
+    def _on_private_tab_create(self, dialog):
+        """Create private tab after timeout selection."""
+        # Get selected timeout
+        timeout_minutes = 15
+        for minutes, radio in self.timeout_radio.items():
+            if radio.get_active():
+                timeout_minutes = minutes
+                break
+        
+        dialog.destroy()
+        
+        # Create ephemeral data manager
+        ephemeral_data_manager = WebKit2.WebsiteDataManager.new_ephemeral()
+        
+        # Create web context for ephemeral session
+        ephemeral_context = WebKit2.WebContext.new_with_website_data_manager(ephemeral_data_manager)
+        ephemeral_context.set_preferred_languages(["vi-VN", "vi", "en-US", "en"])
+        
+        # Create WebView with ephemeral context
+        webview = WebKit2.WebView.new_with_context(ephemeral_context)
+        webview.get_settings().set_user_agent(USER_AGENT)
+        settings = webview.get_settings()
+        settings.set_enable_page_cache(True)
+        
+        # Setup signals
+        webview.connect("notify::title", self._on_title_changed)
+        webview.connect("notify::favicon", self._on_favicon_changed)
+        webview.connect("load-changed", self._on_load_changed_private)
+        webview.connect("notify::uri", self._on_uri_changed)
+        webview.connect("decide-policy", self._on_decide_policy)
+        webview.connect("create", self._on_webview_create)
+        webview.connect("authenticate", self._on_authenticate)
+        webview.connect("insecure-content-detected", self._on_insecure_content)
+        webview.connect("load-failed", self._on_load_failed)
+        webview.connect("notify::estimated-load-progress", self._on_load_progress)
+        webview.connect("notify::can-go-back", self._on_can_go_back)
+        webview.connect("notify::can-go-forward", self._on_can_go_forward)
+        webview.connect("permission-request", self._on_permission_request)
+        webview.connect("load-failed-with-tls-errors", self._on_tls_error)
+        
+        # Create tab label with 🔒 prefix
+        label_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        label_box.set_margin_start(4)
+        label_box.set_margin_end(4)
+        
+        favicon_img = Gtk.Image()
+        favicon_img.set_from_icon_name("folder-secret-symbolic", Gtk.IconSize.MENU)
+        label_box.pack_start(favicon_img, False, False, 0)
+        
+        title_label = Gtk.Label(label="🔒 Tab riêng")
+        title_label.set_max_width_chars(20)
+        label_box.set_size_request(170, -1)
+        title_label.set_ellipsize(Pango.EllipsizeMode.END)
+        label_box.pack_start(title_label, True, True, 0)
+        
+        close_btn = Gtk.Button.new_from_icon_name("window-close-symbolic", Gtk.IconSize.MENU)
+        close_btn.set_relief(Gtk.ReliefStyle.NONE)
+        close_btn.connect("clicked", self._on_close_tab_clicked, len(self.tabs))
+        label_box.pack_start(close_btn, False, False, 0)
+        
+        label_box.show_all()
+        
+        # Add to notebook
+        tab_idx = self.notebook.append_page(webview, label_box)
+        webview.show()
+        
+        # Private metadata
+        now = GLib.get_monotonic_time() / 1_000_000.0
+        private_metadata = {
+            "timeout_minutes": timeout_minutes,
+            "last_interaction": now,
+            "timer_id": None,
+            "data_manager": ephemeral_data_manager
+        }
+        
+        # tabs: (webview, label_box, close_btn, favicon_img, title_label, private_metadata)
+        self.tabs.append((webview, label_box, close_btn, favicon_img, title_label, private_metadata))
+        
+        # Apply ad blocking filter if enabled
+        if self.ad_blocking_enabled and self.compiled_filter:
+            self._add_filter_to_webview(webview)
+        
+        # Apply YouTube script if enabled
+        if self.ad_blocking_enabled and self.youtube_script:
+            self._add_youtube_script_to_webview(webview)
+        
+        # Load home page
+        self._load_home_page(webview)
+        
+        # Start idle timer
+        self._start_idle_timer(tab_idx)
+        
+        # Focus the tab
+        self.notebook.set_current_page(tab_idx)
+        
+        self.status_label.set_text(f"Tab riêng sẽ tự đóng sau {timeout_minutes} phút không dùng")
+
+    def _start_idle_timer(self, tab_idx):
+        """Start the idle timer for a private tab."""
+        if tab_idx < 0 or tab_idx >= len(self.tabs):
+            return
+        
+        webview, _, _, _, _, private_metadata = self.tabs[tab_idx]
+        if private_metadata is None:
+            return
+        
+        # Cancel existing timer
+        if private_metadata["timer_id"] is not None:
+            GLib.source_remove(private_metadata["timer_id"])
+        
+        # Schedule next check
+        timer_id = GLib.timeout_add_seconds(1, self._check_idle_timeout, webview)
+        private_metadata["timer_id"] = timer_id
+        
+        # Update tooltip with remaining time
+        self._update_private_tab_tooltip(tab_idx)
+
+    def _check_idle_timeout(self, webview_ref):
+        """Check if private tab has exceeded idle timeout.
+
+        Looks the tab up by its WebView identity, not by index: closing an
+        earlier tab shifts indices, and an index-based timer would then
+        watch (or close) the wrong tab.
+        """
+        tab_idx = next((i for i, t in enumerate(self.tabs) if t[0] is webview_ref), -1)
+        if tab_idx < 0:
+            return False
+        
+        webview, _, _, _, _, private_metadata = self.tabs[tab_idx]
+        if private_metadata is None:
+            return False
+        
+        now = GLib.get_monotonic_time() / 1_000_000.0
+        elapsed = now - private_metadata["last_interaction"]
+        timeout_seconds = private_metadata["timeout_minutes"] * 60
+        
+        if elapsed >= timeout_seconds:
+            # Timeout reached - close tab
+            self._close_private_tab(tab_idx)
+            return False
+        
+        # Update tooltip
+        self._update_private_tab_tooltip(tab_idx)
+        
+        return True  # Continue timer
+
+    def _update_private_tab_tooltip(self, tab_idx):
+        """Update tooltip with remaining idle time."""
+        if tab_idx < 0 or tab_idx >= len(self.tabs):
+            return
+        
+        webview, label_box, _, _, _, private_metadata = self.tabs[tab_idx]
+        if private_metadata is None:
+            return
+        
+        now = GLib.get_monotonic_time() / 1_000_000.0
+        elapsed = now - private_metadata["last_interaction"]
+        remaining = private_metadata["timeout_minutes"] * 60 - elapsed
+        remaining_minutes = int(remaining / 60)
+        remaining_secs = int(remaining % 60)
+        
+        tooltip = f"Tab riêng - Còn {remaining_minutes}:{remaining_secs:02d} trước khi tự đóng"
+        label_box.set_tooltip_text(tooltip)
+
+    def _close_private_tab(self, tab_idx):
+        """Close a private tab and clean up."""
+        if tab_idx < 0 or tab_idx >= len(self.tabs):
+            return
+        
+        webview, label_box, close_btn, favicon_img, title_label, private_metadata = self.tabs[tab_idx]
+        if private_metadata is None:
+            return
+        
+        # Cancel timer
+        if private_metadata["timer_id"] is not None:
+            GLib.source_remove(private_metadata["timer_id"])
+        
+        # Show status message
+        self.status_label.set_text(f"Đã đóng tab riêng sau {private_metadata['timeout_minutes']} phút không dùng")
+        
+        # Remove from notebook
+        self.notebook.remove_page(tab_idx)
+        self.tabs.pop(tab_idx)
+        
+        # Update close button indices
+        for i, (_, _, cb, _, _, _) in enumerate(self.tabs):
+            cb.disconnect_by_func(self._on_close_tab_clicked)
+            cb.connect("clicked", self._on_close_tab_clicked, i)
+        
+        # If no tabs left, open home tab
+        if len(self.tabs) == 0:
+            self.create_tab(focus=True)
+        else:
+            self.current_tab_idx = min(tab_idx, len(self.tabs) - 1)
+            self._update_current_tab()
+
+    def _reset_idle_timer(self, tab_idx):
+        """Reset idle timer for a private tab."""
+        if tab_idx < 0 or tab_idx >= len(self.tabs):
+            return
+        
+        webview, _, _, _, _, private_metadata = self.tabs[tab_idx]
+        if private_metadata is None:
+            return
+        
+        private_metadata["last_interaction"] = GLib.get_monotonic_time() / 1_000_000.0
+        
+        # Restart timer
+        self._start_idle_timer(tab_idx)
+
     def close_tab(self, idx):
         """Close a tab by index."""
         if idx < 0 or idx >= len(self.tabs):
             return
 
-        webview, label_box, close_btn, favicon_img, title_label = self.tabs[idx]
+        webview, label_box, close_btn, favicon_img, title_label, private_metadata = self.tabs[idx]
+
+        # For private tabs, cancel timer and clean up
+        if private_metadata is not None:
+            self._close_private_tab(idx)
+            return
 
         # Save session before closing
         self._save_session()
@@ -1454,7 +1731,7 @@ function doSearch(e) {{
         self.tabs.pop(idx)
 
         # Update close button indices
-        for i, (_, _, cb, _, _) in enumerate(self.tabs):
+        for i, (_, _, cb, _, _, _) in enumerate(self.tabs):
             cb.disconnect_by_func(self._on_close_tab_clicked)
             cb.connect("clicked", self._on_close_tab_clicked, i)
 
@@ -1470,7 +1747,7 @@ function doSearch(e) {{
         if self.current_tab_idx < 0 or self.current_tab_idx >= len(self.tabs):
             return
 
-        webview, _, _, _, _ = self.tabs[self.current_tab_idx]
+        webview, _, _, _, _, _ = self.tabs[self.current_tab_idx]
 
         # Update address bar
         uri = webview.get_uri()
@@ -1505,6 +1782,8 @@ function doSearch(e) {{
             url = normalize_url(text)
             if url:
                 self._navigate_current_tab(url)
+                # Reset idle timer for active private tab
+                self._reset_idle_timer(self.current_tab_idx)
 
     def _on_address_focus(self, entry, event):
         """Select all text when address bar is focused."""
@@ -1584,6 +1863,8 @@ function doSearch(e) {{
         """Tab switched."""
         self.current_tab_idx = page_num
         self._update_current_tab()
+        # Reset idle timer for newly active private tab
+        self._reset_idle_timer(page_num)
 
     def _on_page_added(self, notebook, child, page_num):
         """Page added to notebook."""
@@ -1606,7 +1887,7 @@ function doSearch(e) {{
         if self.current_tab_idx < 0 or self.current_tab_idx >= len(self.tabs):
             return
         
-        webview, _, _, _, _ = self.tabs[self.current_tab_idx]
+        webview, _, _, _, _, _ = self.tabs[self.current_tab_idx]
         uri = webview.get_uri()
         title = webview.get_title() or uri
         
@@ -1742,7 +2023,7 @@ function doSearch(e) {{
         if self.current_tab_idx < 0 or self.current_tab_idx >= len(self.tabs):
             return False
         
-        webview, _, _, _, _ = self.tabs[self.current_tab_idx]
+        webview, _, _, _, _, _ = self.tabs[self.current_tab_idx]
         uri = webview.get_uri()
         title = webview.get_title() or uri
         
@@ -1961,14 +2242,14 @@ function doSearch(e) {{
     def _on_title_changed(self, webview, param):
         """Page title changed (notify::title)."""
         title = webview.get_title()
-        for i, (wv, _, _, _, title_label) in enumerate(self.tabs):
+        for i, (wv, _, _, _, title_label, _) in enumerate(self.tabs):
             if wv == webview:
                 title_label.set_text(title or "Tab mới")
                 break
 
     def _on_favicon_changed(self, webview, favicon):
         """Favicon changed."""
-        for i, (wv, label_box, _, favicon_img, _) in enumerate(self.tabs):
+        for i, (wv, label_box, _, favicon_img, _, _) in enumerate(self.tabs):
             if wv == webview:
                 if favicon:
                     # Load favicon from pixbuf
@@ -1978,7 +2259,7 @@ function doSearch(e) {{
                 break
 
     def _on_load_changed(self, webview, event):
-        """Load status changed."""
+        """Load status changed (normal tabs)."""
         if event == WebKit2.LoadEvent.FINISHED:
             self.progress_bar.set_fraction(1.0)
             self.progress_bar.hide()
@@ -1993,11 +2274,25 @@ function doSearch(e) {{
             self.progress_bar.show()
             self.progress_bar.set_fraction(0.0)
 
+    def _on_load_changed_private(self, webview, event):
+        """Load status changed (private tabs)."""
+        if event == WebKit2.LoadEvent.FINISHED:
+            self.progress_bar.set_fraction(1.0)
+            self.progress_bar.hide()
+            self._update_current_tab()
+            # Private tabs: do NOT save session, do NOT record history
+            # Reset idle timer on navigation
+            tab_idx = self.notebook.page_num(webview)
+            self._reset_idle_timer(tab_idx)
+        elif event == WebKit2.LoadEvent.STARTED:
+            self.progress_bar.show()
+            self.progress_bar.set_fraction(0.0)
+
     def _on_uri_changed(self, webview, param):
         """URI changed (notify::uri)."""
         uri = webview.get_uri()
         if self.current_tab_idx >= 0:
-            wv, _, _, _, _ = self.tabs[self.current_tab_idx]
+            wv, _, _, _, _, _ = self.tabs[self.current_tab_idx]
             if wv == webview:
                 if uri and not uri.startswith("about:"):
                     self.address_entry.set_text(uri)
@@ -2014,14 +2309,14 @@ function doSearch(e) {{
     def _on_can_go_back(self, webview, param):
         """Can go back changed."""
         if self.current_tab_idx >= 0:
-            wv, _, _, _, _ = self.tabs[self.current_tab_idx]
+            wv, _, _, _, _, _ = self.tabs[self.current_tab_idx]
             if wv == webview:
                 self.back_btn.set_sensitive(webview.can_go_back())
 
     def _on_can_go_forward(self, webview, param):
         """Can go forward changed."""
         if self.current_tab_idx >= 0:
-            wv, _, _, _, _ = self.tabs[self.current_tab_idx]
+            wv, _, _, _, _, _ = self.tabs[self.current_tab_idx]
             if wv == webview:
                 self.forward_btn.set_sensitive(webview.can_go_forward())
 
@@ -2081,6 +2376,9 @@ function doSearch(e) {{
     def _on_decide_policy(self, webview, decision, decision_type):
         """Policy decision."""
         if decision_type == WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
+            # Reset idle timer on navigation
+            tab_idx = self.notebook.page_num(webview)
+            self._reset_idle_timer(tab_idx)
             # Handle navigation
             pass
         elif decision_type == WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION:
@@ -2114,6 +2412,10 @@ function doSearch(e) {{
 
     def _accel_new_tab(self, *args):
         self.create_tab(focus=True)
+        return True
+
+    def _accel_private_tab(self, *args):
+        self._create_private_tab()
         return True
 
     def _accel_close_tab(self, *args):
@@ -2329,9 +2631,12 @@ function doSearch(e) {{
     # -------------------------------------------------------------------------
 
     def _save_session(self):
-        """Save open tab URLs to JSON file."""
+        """Save open tab URLs to JSON file. Private tabs are NOT saved."""
         urls = []
-        for webview, _, _, _, _ in self.tabs:
+        for webview, _, _, _, _, private_metadata in self.tabs:
+            # Skip private tabs
+            if private_metadata is not None:
+                continue
             uri = webview.get_uri()
             if uri and not uri.startswith("about:"):
                 urls.append(uri)
