@@ -23,7 +23,7 @@ Trình duyệt web nhẹ cho Linux Mint, sử dụng Python 3 + GTK3 + WebKit2GT
 - Khi hết thời gian chờ: đóng tab và hiện status "Đã đóng tab riêng sau X phút không dùng"
 
 ### Chặn quảng cáo
-- Chặn 91+ domain quảng cáo/tracking
+- Bộ lọc EasyList + EasyPrivacy chuyển đổi: 14.369 quy tắc (chặn, ngoại lệ, ẩn khung quảng cáo), xem mục Bộ lọc quảng cáo EasyList ở cuối file
 - YouTube ad-skip script (tự động seek qua quảng cáo)
 - Bật/tắt bằng nút "Chặn quảng cáo" trên toolbar
 
