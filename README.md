@@ -45,6 +45,18 @@ Trình duyệt web nhẹ cho Linux Mint, sử dụng Python 3 + GTK3 + WebKit2GT
 - Chọn bằng Enter hoặc click
 - Tab riêng không xuất hiện trong gợi ý
 
+### Khôi phục tab đã đóng
+- Nhấn Ctrl+Shift+Z hoặc nút "Khôi phục" trên toolbar
+- Lưu tối đa 20 tab gần nhất (không tính tab riêng và trang chủ)
+- Empty stack: hiện status "Không có tab nào để khôi phục"
+
+### Danh sách tải xuống
+- Nhấn Ctrl+J để mở danh sách
+- Lưu tối đa 100 bản ghi gần nhất vào `~/.local/share/kbrowser/downloads.json`
+- Mỗi bản ghi: filename, path, source URL, size, thời gian, trạng thái (done/failed)
+- Hành động: mở file (xdg-open), mở thư mục, xoá mục, xoá tất cả
+- Double-click để mở file
+
 ## Phím tắt
 
 | Phím | Chức năng |
@@ -61,6 +73,8 @@ Trình duyệt web nhẹ cho Linux Mint, sử dụng Python 3 + GTK3 + WebKit2GT
 | Ctrl+F | Tìm trong trang |
 | Ctrl+D | Thêm/bỏ dấu trang |
 | Ctrl+H | Mở lịch sử |
+| Ctrl+J | Mở danh sách tải xuống |
+| Ctrl+Shift+Z | Khôi phục tab đã đóng |
 | Esc | Dừng tải / đóng find bar |
 | Ctrl++ | Zoom in |
 | Ctrl+- | Zoom out |
@@ -77,6 +91,7 @@ Tất cả dữ liệu nằm trong `~/.local/share/kbrowser/`:
 | `settings.json` | Cài đặt (ad blocking) |
 | `bookmarks.json` | Dấu trang |
 | `history.json` | Lịch sử duyệt web (không ghi tab riêng) |
+| `downloads.json` | Lịch sử tải xuống |
 | `content-filters/` | Content filter cache |
 
 ## Cách xoá lịch sử
@@ -106,7 +121,7 @@ python3 kbrowser.py --no-restore # Không restore session cũ
 
 ## Yêu cầu
 
-- Python 3.8+
+- Python 3.10+ (máy Mint hiện tại 3.12)
 - PyGObject
 - GTK 3
 - WebKit2GTK 4.1

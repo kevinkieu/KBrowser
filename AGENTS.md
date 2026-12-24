@@ -6,24 +6,26 @@ Trình duyệt nhẹ cho Linux Mint, lấy cảm hứng từ Madify (trình duy�
 
 - **Python 3.12 + GTK3 + WebKit2GTK 4.1** qua PyGObject (`gi.repository`). Không phụ thuộc thư viện Python ngoài. Không cài thêm gói hệ thống, không sudo.
 - Nhân duyệt web là WebKit hệ thống (bản 2.52.6 trên máy chủ dự án). Hệ thống cập nhật nhân, app không tự mang nhân.
-- Toàn bộ app nằm trong **một file `kbrowser.py`** (khoảng 2.700 dòng). `test_store.py`, `test_completion.py`, `test_filter.py` là test không cần giao diện. `filters.json` là bộ lọc quảng cáo EasyList đã chuyển đổi, `tools/build_filter.py` là công cụ cập nhật nó. CI GitHub Actions (`.github/workflows/ci.yml`) tự chạy cả ba test mỗi lần đẩy lên main. `kbrowser.svg/png/desktop` là icon chữ K tím và lối tắt Menu.
+- Toàn bộ app nằm trong **một file `kbrowser.py`** (khoảng 2.600 dòng). `test_store.py`, `test_completion.py`, `test_filter.py`, `test_downloads.py` là test không cần giao diện. `filters.json` là bộ lọc quảng cáo EasyList đã chuyển đổi, `tools/build_filter.py` là công cụ cập nhật nó. CI GitHub Actions (`.github/workflows/ci.yml`) tự chạy cả bốn test mỗi lần đẩy lên main. `kbrowser.svg/png/desktop` là icon chữ K tím và lối tắt Menu.
 - Chạy: `python3 kbrowser.py` (nhận URL làm tham số, `--no-restore` bỏ khôi phục tab, `--check` in phiên bản rồi thoát, `--version`).
-- Dữ liệu người dùng nằm NGOÀI repo: `~/.local/share/kbrowser/` (cookies.sqlite, tabs.json, settings.json, history.json, bookmarks.json, content-filters/) và đệm ở `~/.cache/kbrowser/`. Không bao giờ đưa dữ liệu này vào git.
+- Dữ liệu người dùng nằm NGOÀI repo: `~/.local/share/kbrowser/` (cookies.sqlite, tabs.json, settings.json, history.json, bookmarks.json, downloads.json, content-filters/) và đệm ở `~/.cache/kbrowser/`. Không bao giờ đưa dữ liệu này vào git.
 
 ## Tính năng đã có (đều đã kiểm chứng, phần lớn sếp đã test tay)
 
 1. **Tab**: nhiều tab, mỗi tab một WebView riêng; nhãn tab có favicon + tiêu đề + nút đóng; đóng tab cuối mở tab trang chủ mới; khôi phục tab cũ từ tabs.json khi mở lại.
 2. **Thanh địa chỉ kiêm tìm kiếm**: miền trần tự thêm `https://`; `localhost`/IP nội bộ giữ `http://` (máy chủ nhà); cụm từ có khoảng trắng hoặc không có dấu chấm thì tìm Google. Gợi ý khi gõ từ lịch sử + dấu trang (dấu trang trước kèm ⭐, tối đa 8 dòng, hiện tiêu đề kèm URL, mũi tên/Enter/Esc).
-3. **Phím tắt**: Ctrl+T tab mới, Ctrl+W đóng tab, Ctrl+Tab/Ctrl+Shift+Tab chuyển tab, Ctrl+L thanh địa chỉ, Ctrl+R/F5 tải lại, Alt+←/→ lùi/tiến, Ctrl+±/0 phóng to, Ctrl+F tìm trong trang, Ctrl+D dấu trang, Ctrl+H lịch sử, Ctrl+Shift+T tab riêng.
+3. **Phím tắt**: Ctrl+T tab mới, Ctrl+W đóng tab, Ctrl+Tab/Ctrl+Shift+Tab chuyển tab, Ctrl+L thanh địa chỉ, Ctrl+R/F5 tải lại, Alt+←/→ lùi/tiến, Ctrl+±/0 phóng to, Ctrl+F tìm trong trang, Ctrl+D dấu trang, Ctrl+H lịch sử, Ctrl+Shift+T tab riêng, Ctrl+Shift+Z khôi phục tab đã đóng, Ctrl+J danh sách tải xuống.
 4. **Phiên đăng nhập bền**: WebsiteDataManager không ephemeral, cookie lưu sqlite xuống ổ cứng, đóng mở lại vẫn đăng nhập; chặn cookie bên thứ ba. Chủ dự án không đăng nhập tài khoản mua hàng/nhạy cảm trong KBrowser.
 5. **Chặn quảng cáo**: bộ lọc gốc WebKit (`UserContentFilterStore`) nạp `filters.json` — EasyList + EasyPrivacy chuyển đổi, 14.369 quy tắc (7.764 chặn, 1.605 ngoại lệ, 5.000 ẩn khung quảng cáo), gồm 5 đường dẫn quảng cáo của youtube.com (pagead, ptracking, api/stats/ads, get_midroll_info, ad_break). Cập nhật danh sách bằng `python3 tools/build_filter.py`; đổi danh sách phải tăng `FILTER_VERSION` để biên dịch lại bản đệm. File thiếu/hỏng thì quay về danh sách miền nhúng sẵn trong code. Nút bật/tắt trên thanh công cụ, lưu settings.json, mặc định bật. KHÔNG chặn youtube.com, ytimg.com, googlevideo.com, google.com, gstatic.com, googleapis.com, github.com, githubusercontent.com.
 6. **Tua quảng cáo YouTube**: mã JavaScript chèn vào trang youtube.com (UserScript, cuối trang, khung chính): nhận diện quảng cáo bằng lớp `ad-showing` của trình phát, tắt tiếng, tua mỗi quảng cáo ĐÚNG MỘT LẦN tới trước điểm cuối 1,5 giây, tốc độ 16x khi còn xa cuối rồi về 1x để trình phát báo hết quảng cáo, tự bấm Bỏ qua, ẩn khung quảng cáo chồng. Xem mục "Quyết định không được đổi ngược".
 7. **Dấu trang**: Ctrl+D/nút sao, thanh dấu trang dưới thanh công cụ (bấm mở tab hiện tại, chuột giữa/Ctrl+bấm mở tab mới, chuột phải mở tab mới/xóa, tràn thì có nút »), trang chủ hiện tối đa 9 dấu trang. Lưu bookmarks.json (chỉ tạo khi có dấu trang đầu tiên).
 8. **Lịch sử**: tối đa 500 mục, mới nhất trước, gộp trùng liên tiếp, chỉ ghi khi tải thành công, bỏ qua trang lỗi/about:blank/trang chủ. Ctrl+H mở hộp thoại tìm kiếm/xóa từng mục/xóa hết có xác nhận.
 9. **Tab riêng tự đóng** (kiểu Ember của Madify nhưng sếp chọn biến thể): Ctrl+Shift+T hoặc nút thanh công cụ, chọn 5/15/30/60 phút (mặc định 15). **Không đụng mới đóng**: tương tác với tab (chuyển tới, tải trang, bấm chuột, gõ phím, cuộn, điều hướng từ thanh địa chỉ) thì đồng hồ đếm lại từ đầu. Dữ liệu ephemeral (cookie chỉ trong RAM, chết theo tab), không ghi lịch sử, không lưu khôi phục phiên, không lọt vào gợi ý địa chỉ. Nhãn tab có 🔒, rê chuột thấy thời gian còn lại. Chặn quảng cáo vẫn áp dụng.
-10. **Tải file** về ~/Downloads, không ghi đè (thêm hậu tố số), báo tiến độ/hoàn thành/lỗi trên thanh trạng thái.
-11. **An toàn mặc định**: quyền vị trí/thông báo/camera/micro bị từ chối kèm thông báo; lỗi chứng chỉ TLS hiện hộp thoại, mặc định dừng, người dùng có thể đi tiếp cho máy chủ đó; liên kết mở cửa sổ mới thành tab mới.
-12. **Trang chủ** tự dựng bằng load_html: ô tìm kiếm + lối tắt + dấu trang, không tài nguyên ngoài.
+10. **Tải file** về ~/Downloads, không ghi đè (thêm hậu tố số), báo tiến độ/hoàn thành/lỗi trên thanh trạng thái. Ghi nhận cả thành công và thất bại vào `downloads.json` (tối đa 100 bản ghi, mới nhất trước).
+11. **Danh sách tải xuống**: Ctrl+J mở dialog liệt kê file đã tải, kích thước, thời gian, trạng thái. Hành động: mở file (xdg-open), mở thư mục, xoá mục, xoá tất cả có xác nhận. Double-click mở file.
+12. **Khôi phục tab đã đóng**: Ctrl+Shift+Z hoặc nút toolbar khôi phục tab gần nhất. Stack trong memory tối đa 20 tab (không tính tab riêng và trang chủ). Empty stack: status "Không có tab nào để khôi phục".
+13. **An toàn mặc định**: quyền vị trí/thông báo/camera/micro bị từ chối kèm thông báo; lỗi chứng chỉ TLS hiện hộp thoại, mặc định dừng, người dùng có thể đi tiếp cho máy chủ đó; liên kết mở cửa sổ mới thành tab mới.
+14. **Trang chủ** tự dựng bằng load_html: ô tìm kiếm + lối tắt + dấu trang, không tài nguyên ngoài.
 
 ## Quyết định không được đổi ngược (đều đã trả giá bằng lỗi thật)
 
@@ -40,7 +42,7 @@ Trình duyệt nhẹ cho Linux Mint, lấy cảm hứng từ Madify (trình duy�
 ## Giới hạn đã biết (ghi trung thực, đừng hứa hơn)
 
 - Không có tiện ích mở rộng Chrome/Firefox. Không phát video DRM (Netflix...) vì WebKitGTK thiếu Widevine. Passkey gần như không dùng được.
-- Chặn quảng cáo là danh sách miền nhúng sẵn, không phải EasyList đầy đủ; quảng cáo trong luồng video YouTube chỉ tua/bỏ qua được, không gỡ khỏi luồng.
+- Chặn quảng cáo là bản chuyển đổi rút gọn của EasyList + EasyPrivacy (14.369 quy tắc), quy tắc biểu thức phức tạp WebKit không diễn đạt được bị bỏ qua nên không phủ toàn bộ như uBlock Origin; quảng cáo trong luồng video YouTube chỉ tua/bỏ qua được, không gỡ khỏi luồng.
 - Chưa có quản lý mật khẩu/tự điền (lát lớn còn lại của bản Mint).
 - Chưa kiểm chứng tay đầy đủ: đăng nhập giữ phiên sau đóng/mở, gõ tiếng Việt fcitx5, tải file, dấu trang/tab riêng trên máy thật.
 
@@ -53,7 +55,7 @@ Trình duyệt nhẹ cho Linux Mint, lấy cảm hứng từ Madify (trình duy�
 
 - Đọc file này trước khi sửa. Sửa đúng lát được giao, không tự mở rộng phạm vi.
 - **Làm xong báo cáo kết quả, KHÔNG tự commit/push.** Sếp duyệt mới commit. Thông điệp commit tiếng Việt.
-- Kiểm chứng thật trước khi báo xong, không chỉ kiểm tra cú pháp: `python3 -m py_compile kbrowser.py`, `python3 kbrowser.py --check`, `python3 test_store.py`, `python3 test_completion.py`, và mở giao diện thật `DISPLAY=:0 timeout 12 python3 -u kbrowser.py --no-restore https://example.com` (sống tới hết giờ, mã thoát 124, không traceback), tương tự một URL YouTube. Test giao diện cần `DISPLAY=:0`.
+- Kiểm chứng thật trước khi báo xong, không chỉ kiểm tra cú pháp: `python3 -m py_compile kbrowser.py`, `python3 kbrowser.py --check`, `python3 test_store.py`, `python3 test_completion.py`, `python3 test_filter.py`, `python3 test_downloads.py`, và mở giao diện thật `DISPLAY=:0 timeout 12 python3 -u kbrowser.py --no-restore https://example.com` (sống tới hết giờ, mã thoát 124, không traceback), tương tự một URL YouTube. Test giao diện cần `DISPLAY=:0`.
 - Không để tiến trình nền còn sót sau khi xong (worker, test, trình duyệt thử). Tắt hết.
 - Không cài gói, không sudo, không đưa key/mật khẩu/token vào code hay tài liệu.
 - Báo cáo mặc định tiếng Anh; tài liệu trong dự án (README, file này) tiếng Việt.
@@ -62,4 +64,4 @@ Trình duyệt nhẹ cho Linux Mint, lấy cảm hứng từ Madify (trình duy�
 
 ## Bộ lọc quảng cáo EasyList
 
-Chặn quảng cáo dùng danh sách EasyList + EasyPrivacy chuyển đổi sang định dạng bộ lọc WebKit, lưu ở `filters.json` (14.369 quy tắc: 7.764 chặn, 1.605 ngoại lệ, 5.000 ẩn khung quảng cáo). Quy tắc biểu thức phức tạp mà WebKit không diễn đạt được bị bỏ qua, nên không phủ toàn bộ EasyList như uBlock Origin. Cập nhật danh sách: chạy `python3 tools/build_filter.py` rồi mở lại KBrowser. Nếu `filters.json` thiếu hoặc hỏng, trình duyệt tự quay về danh sách miền nhúng sẵn.
+Chặn quảng cáo dùng danh sách EasyList + EasyPrivacy chuyển đổi sang định dạng bộ lọc WebKit, lưu ở `filters.json` (14.369 quy tắc: 7.764 chặn, 1.605 ngoại lệ, 5.000 ẩn khung quảng cáo). Quy tắc biểu thức phức tạp mà WebKit không diễn đạt được bị bỏ qua, nên không phủ toàn bộ EasyList như uBlock Origin. Cập nhật danh sách: chạy `python3 tools/build_filter.py`, tăng `FILTER_VERSION` trong kbrowser.py rồi mở lại KBrowser để biên dịch lại bản đệm. Nếu `filters.json` thiếu hoặc hỏng, trình duyệt tự quay về danh sách miền nhúng sẵn.
