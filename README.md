@@ -121,3 +121,65 @@ sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1
 - User agent Safari để YouTube phát video đúng cách (Chrome UA làm YouTube gửi format không tương thích)
 - Ad-skip script chỉ detect qua class `ad-showing` của player, seek 1 lần đến 1.5s trước khi hết quảng cáo để tránh player bị đen
 - Tab riêng: dữ liệu hoàn toàn trong RAM, không ghi disk, tự đóng sau thời gian chờ không dùng
+
+
+## Bộ lọc quảng cáo EasyList
+
+Chặn quảng cáo dùng danh sách EasyList + EasyPrivacy chuyển đổi sang định dạng bộ lọc WebKit, lưu ở  (14.369 quy tắc: 7.764 chặn, 1.605 ngoại lệ, 5.000 ẩn khung quảng cáo). Quy tắc biểu thức phức tạp mà WebKit không diễn đạt được bị bỏ qua, nên không phủ toàn bộ EasyList như uBlock Origin. Cập nhật danh sách: chạy ============================================================
+KBrowser Filter Converter
+============================================================
+Downloading https://easylist.to/easylist/easylist.txt...
+Downloading https://easylist.to/easylist/easyprivacy.txt...
+EasyList size: 2221433 bytes
+EasyPrivacy size: 1534377 bytes
+
+Parsing EasyList...
+  Network rules: 60182
+  Cosmetic rules: 8379
+  Skipped: 2596
+
+Parsing EasyPrivacy...
+  Network rules: 57030
+  Cosmetic rules: 0
+  Skipped: 144
+
+Combined: 117212 network, 8379 cosmetic
+
+Converting network rules...
+  Converted: 9364 rules
+  Added 5 YouTube path rules
+
+Filtering never-block exceptions...
+  Removed 0 rules blocking exceptions
+
+Converting cosmetic rules...
+  Converted: 8379
+  Capping cosmetic rules from 8379 to 5000
+
+Testing compile limit...
+Testing compile limit with 14369 rules...
+
+============================================================
+Final Rule Counts:
+  Network (block): 7764
+  Exceptions (ignore-previous-rules): 1605
+  Cosmetic (css-display-none): 5000
+  Total: 14369
+
+Skipped Rules by Reason:
+  unsupported_regex: 104276
+  unsupported_resource_type_raw: 3550
+  complex_cosmetic_selector: 2378
+  unrecognized_format: 156
+  too_generic_substring: 105
+  invalid_cosmetic_format: 62
+  unsupported_modifier: 39
+  negated_resource_type: 26
+
+Writing filters.json...
+  Uncompressed size: 2.18 MB
+
+Written: /home/kevin/Huan Projects/KBrowser/filters.json
+
+Completed in 1.6 seconds
+============================================================ rồi mở lại KBrowser. Nếu  thiếu hoặc hỏng, trình duyệt tự quay về danh sách miền nhúng sẵn.

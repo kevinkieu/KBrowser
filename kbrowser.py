@@ -40,7 +40,7 @@ CACHE_DIR = Path.home() / ".cache" / "kbrowser"
 SESSION_FILE = DATA_DIR / "tabs.json"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 CONTENT_FILTERS_DIR = DATA_DIR / "content-filters"
-FILTER_VERSION = "v3"
+FILTER_VERSION = "v4-easylist"
 FILTER_IDENTIFIER = f"kbrowser-ads-{FILTER_VERSION}"
 BOOKMARKS_FILE = DATA_DIR / "bookmarks.json"
 HISTORY_FILE = DATA_DIR / "history.json"
@@ -319,12 +319,80 @@ YOUTUBE_AD_SKIP_SCRIPT = r"""
 """
 
 
+def load_filters_json() -> list | None:
+    """
+    Load filters.json shipped beside kbrowser.py.
+    Returns list of WebKit content-blocker rules, or None if missing/corrupt.
+    Supports .gz compressed files.
+    """
+    import gzip as gzip_module
+    
+    script_dir = Path(__file__).parent
+    filters_json = script_dir / "filters.json"
+    filters_json_gz = script_dir / "filters.json.gz"
+    
+    json_path = None
+    is_gzip = False
+    
+    if filters_json.exists():
+        json_path = filters_json
+    elif filters_json_gz.exists():
+        json_path = filters_json_gz
+        is_gzip = True
+    else:
+        return None
+    
+    try:
+        if is_gzip:
+            with gzip_module.open(json_path, "rt", encoding="utf-8") as f:
+                rules = json.load(f)
+        else:
+            with open(json_path, "r", encoding="utf-8") as f:
+                content = f.read()
+                # Check if it's a gzip placeholder
+                placeholder = json.loads(content)
+                if isinstance(placeholder, dict) and "_gzip" in placeholder:
+                    # Need to load .gz instead
+                    with gzip_module.open(filters_json_gz, "rt", encoding="utf-8") as f:
+                        rules = json.load(f)
+                else:
+                    rules = placeholder
+        
+        if not isinstance(rules, list):
+            return None
+        
+        return rules
+    except (json.JSONDecodeError, IOError, gzip_module.BadGzipFile) as e:
+        print(f"Warning: Could not load filters.json: {e}", file=sys.stderr)
+        return None
+
+
 def generate_content_blocker_rules() -> list:
     """
-    Generate Safari content-blocker format rules for blocked domains.
-    Returns a list of rule dictionaries.
+    Generate Safari content-blocker format rules.
+    Loads from filters.json if available, otherwise falls back to embedded list.
     Includes Layer A: YouTube ad/tracking path rules.
     """
+    # Try to load filters.json first
+    rules = load_filters_json()
+    if rules is not None:
+        print("Loaded rules from filters.json")
+        # Filter out any rules that would block never-block domains
+        filtered_rules = []
+        for rule in rules:
+            url_filter = rule.get("trigger", {}).get("url-filter", "")
+            blocks_exception = False
+            for domain in NEVER_BLOCK_DOMAINS:
+                escaped = re.escape(domain)
+                if re.search(rf'{escaped}[:/\\]', url_filter):
+                    blocks_exception = True
+                    break
+            if not blocks_exception:
+                filtered_rules.append(rule)
+        return filtered_rules
+    
+    # Fallback to embedded hand-written list
+    print("filters.json missing/corrupt, falling back to embedded list")
     rules = []
     
     # Blocked domain rules
@@ -398,8 +466,8 @@ def validate_rules(rules: list) -> tuple:
             return False, f"Rule {i} action must be a dictionary"
         if "type" not in action:
             return False, f"Rule {i} action missing 'type'"
-        if action["type"] not in ("block", "ignore-hidden"):
-            return False, f"Rule {i} action type must be 'block' or 'ignore-hidden'"
+        if action["type"] not in ("block", "ignore-hidden", "css-display-none", "ignore-previous-rules"):
+            return False, f"Rule {i} action type must be 'block', 'ignore-hidden', 'css-display-none', or 'ignore-previous-rules'"
     
     return True, None
 
@@ -715,6 +783,14 @@ class KBrowser(Gtk.Window):
         except Exception as e:
             self.filter_compile_error = f"Could not initialize content filter store: {e}"
             print(f"Ad blocking initialization error: {e}", file=sys.stderr)
+        
+        # Show status about filter source
+        if self.ad_blocking_enabled:
+            filters_loaded = load_filters_json() is not None
+            if filters_loaded:
+                self.status_label.set_text("Chặn quảng cáo: đã tải filters.json")
+            elif self.compiled_filter:
+                self.status_label.set_text("Chặn quảng cáo: dùng danh sách nhúng (fallback)")
 
     def _load_compiled_filter(self):
         """Load compiled filter from store if it exists."""
