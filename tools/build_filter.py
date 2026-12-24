@@ -364,8 +364,7 @@ def convert_cosmetic_rule(cosmetic_entry: dict) -> dict:
         css_selector = "." + selector
     
     trigger = {
-        "url-filter": ".*",  # Match all URLs
-        "css-display-none": css_selector
+        "url-filter": ".*"  # Match all URLs
     }
     
     # If domains specified, add url-filter for those domains
@@ -380,7 +379,7 @@ def convert_cosmetic_rule(cosmetic_entry: dict) -> dict:
             # Use first domain as primary filter
             trigger["url-filter"] = domain_patterns[0]
     
-    action = {"type": "css-display-none"}
+    action = {"type": "css-display-none", "selector": css_selector}
     
     return {
         "trigger": trigger,

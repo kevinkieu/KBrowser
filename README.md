@@ -117,7 +117,10 @@ rm -rf ~/.local/share/kbrowser/
 python3 kbrowser.py [URL...]
 python3 kbrowser.py --check      # Kiểm tra môi trường
 python3 kbrowser.py --no-restore # Không restore session cũ
+python3 kbrowser.py --version    # In phiên bản rồi thoát
 ```
+
+KBrowser chạy single-instance: nếu đang mở và chạy lại `python3 kbrowser.py <URL>`, URL được mở thành tab mới trong cửa sổ hiện có và cửa sổ đó được đưa lên trước, không tạo tiến trình thứ hai. Chạy lại không có URL thì chỉ đưa cửa sổ hiện có lên trước. `--check` và `--version` hoạt động headless và thoát ngay, không phụ thuộc display hay phiên đang chạy.
 
 ## Yêu cầu
 
@@ -141,4 +144,4 @@ sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1
 
 ## Bộ lọc quảng cáo EasyList
 
-Chặn quảng cáo dùng danh sách EasyList + EasyPrivacy chuyển đổi sang định dạng bộ lọc WebKit, lưu ở `filters.json` (14.369 quy tắc: 7.764 chặn, 1.605 ngoại lệ, 5.000 ẩn khung quảng cáo). Quy tắc biểu thức phức tạp mà WebKit không diễn đạt được bị bỏ qua, nên không phủ toàn bộ EasyList như uBlock Origin. Cập nhật danh sách: chạy `python3 tools/build_filter.py` rồi mở lại KBrowser. Nếu `filters.json` thiếu hoặc hỏng, trình duyệt tự quay về danh sách miền nhúng sẵn.
+Chặn quảng cáo dùng danh sách EasyList + EasyPrivacy chuyển đổi sang định dạng bộ lọc WebKit, lưu ở `filters.json` (14.369 quy tắc: 7.764 chặn, 1.605 ngoại lệ, 5.000 ẩn khung quảng cáo). Quy tắc biểu thức phức tạp mà WebKit không diễn đạt được bị bỏ qua, nên không phủ toàn bộ EasyList như uBlock Origin. Cập nhật danh sách: chạy `python3 tools/build_filter.py` rồi mở lại KBrowser — trình duyệt tự tính hash nội dung `filters.json` (SHA-256 rút gọn làm `FILTER_IDENTIFIER`) nên bản đệm WebKit chỉ biên dịch lại MỘT LÚC khi file thay đổi, không cần tăng `FILTER_VERSION` tay. Nếu `filters.json` thiếu hoặc hỏng, trình duyệt tự quay về danh sách miền nhúng sẵn (hash ổn định của danh sách nhúng).

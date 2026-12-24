@@ -34,15 +34,13 @@ USER_AGENT = (
 )
 
 APP_NAME = "KBrowser"
-APP_ID = "io.github.kbrowser"
+APP_ID = "io.github.kevinkieu.KBrowser"
 
 DATA_DIR = Path.home() / ".local" / "share" / "kbrowser"
 CACHE_DIR = Path.home() / ".cache" / "kbrowser"
 SESSION_FILE = DATA_DIR / "tabs.json"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 CONTENT_FILTERS_DIR = DATA_DIR / "content-filters"
-FILTER_VERSION = "v4-easylist"
-FILTER_IDENTIFIER = f"kbrowser-ads-{FILTER_VERSION}"
 BOOKMARKS_FILE = DATA_DIR / "bookmarks.json"
 HISTORY_FILE = DATA_DIR / "history.json"
 DOWNLOADS_FILE = DATA_DIR / "downloads.json"
@@ -232,23 +230,63 @@ def load_filters_json() -> list | None:
     try:
         if is_gzip:
             with gzip_module.open(json_path, "rt", encoding="utf-8") as f:
-                rules = json.load(f)
+                content = f.read()
         else:
             with open(json_path, "r", encoding="utf-8") as f:
                 content = f.read()
-                placeholder = json.loads(content)
-                if isinstance(placeholder, dict) and "_gzip" in placeholder:
-                    with gzip_module.open(filters_json_gz, "rt", encoding="utf-8") as f:
-                        rules = json.load(f)
-                else:
-                    rules = placeholder
-        
+        placeholder = json.loads(content)
+        if isinstance(placeholder, dict) and "_gzip" in placeholder:
+            with gzip_module.open(filters_json_gz, "rt", encoding="utf-8") as f:
+                rules = json.load(f)
+        else:
+            rules = placeholder
+
         if not isinstance(rules, list):
             return None
         return rules
     except (json.JSONDecodeError, IOError, gzip_module.BadGzipFile) as e:
         print(f"Warning: Could not load filters.json: {e}", file=sys.stderr)
         return None
+
+
+def _compute_filter_identifier() -> str:
+    """Derive the WebKit content-filter identifier from a short SHA-256 hash of the
+    filter source, so a changed filters.json recompiles the cached filter exactly
+    once - no manual FILTER_VERSION bump.
+
+    - filters.json (or .gz) loads cleanly: identifier hashes the raw file bytes.
+    - missing/corrupt file (embedded fallback in use): a stable identifier derived
+      from the embedded BLOCKED_DOMAINS + YOUTUBE_AD_PATHS, so that cache is stable.
+    """
+    import hashlib
+    script_dir = Path(__file__).parent
+
+    import gzip as gzip_module
+    if load_filters_json() is not None:
+        raw = b""
+        try:
+            if (script_dir / "filters.json.gz").exists():
+                with gzip_module.open(script_dir / "filters.json.gz", "rb") as f:
+                    raw = f.read()
+            else:
+                with open(script_dir / "filters.json", "rb") as f:
+                    raw = f.read()
+        except OSError:
+            pass
+        digest = hashlib.sha256(raw).hexdigest()[:12]
+        return f"kbrowser-ads-hash-{digest}"
+
+    embedded = json.dumps(
+        {"blocked": BLOCKED_DOMAINS, "yt_paths": YOUTUBE_AD_PATHS}, sort_keys=True
+    )
+    digest = hashlib.sha256(embedded.encode("utf-8")).hexdigest()[:12]
+    return f"kbrowser-ads-embedded-{digest}"
+
+
+# WebKit content-filter identifier: derived from a short SHA-256 hash of the
+# active filter source (filters.json bytes, or the embedded fallback list), so a
+# changed filter file recompiles the cached WebKit filter exactly once.
+FILTER_IDENTIFIER = _compute_filter_identifier()
 
 
 def generate_content_blocker_rules() -> list:
@@ -322,6 +360,8 @@ def validate_rules(rules: list) -> tuple:
             return False, f"Rule {i} action missing 'type'"
         if action["type"] not in ("block", "ignore-hidden", "css-display-none", "ignore-previous-rules"):
             return False, f"Rule {i} action type must be 'block', 'ignore-hidden', 'css-display-none', or 'ignore-previous-rules'"
+        if action["type"] == "css-display-none" and not action.get("selector"):
+            return False, f"Rule {i} css-display-none requires selector in action"
     
     return True, None
 
@@ -581,8 +621,8 @@ def human_readable_size(size_bytes: int | None) -> str:
 # ============================================================================
 
 class KBrowser(Gtk.Window):
-    def __init__(self, urls=None, no_restore=False):
-        super().__init__(title=APP_NAME)
+    def __init__(self, application=None, urls=None, no_restore=False):
+        super().__init__(application=application, title=APP_NAME)
         self.set_default_size(1200, 800)
         self.set_icon_name("kbrowser")
 
@@ -681,11 +721,14 @@ class KBrowser(Gtk.Window):
             print(f"Ad blocking initialization error: {e}", file=sys.stderr)
         
         if self.ad_blocking_enabled:
-            filters_loaded = load_filters_json() is not None
-            if filters_loaded:
-                self.status_label.set_text("Chặn quảng cáo: đã tải filters.json")
-            elif self.compiled_filter:
-                self.status_label.set_text("Chặn quảng cáo: dùng danh sách nhúng (fallback)")
+            if self.compiled_filter:
+                # The identifier prefix reveals which source produced the compiled
+                # filter ("kbrowser-ads-hash-" vs "kbrowser-ads-embedded-"), without
+                # re-reading filters.json here.
+                if self.compiled_filter.get_identifier().startswith("kbrowser-ads-hash-"):
+                    self.status_label.set_text("Chặn quảng cáo: đã tải filters.json")
+                else:
+                    self.status_label.set_text("Chặn quảng cáo: dùng danh sách nhúng (fallback)")
 
     def _load_compiled_filter(self):
         if self.content_filter_store is None:
@@ -2543,7 +2586,16 @@ function doSearch(e) {{
 
     def _on_destroy(self, widget):
         self._save_session()
-        Gtk.main_quit()
+        if self.get_application() is not None:
+            self.get_application().quit()
+        else:
+            Gtk.main_quit()
+
+    def _present_window(self):
+        """Bring the existing window to front and focus it (single-instance relaunch)."""
+        self.show()
+        self.present()
+        self.get_window().raise_()
 
     def _on_delete_event(self, widget, event):
         self._save_session()
@@ -2590,6 +2642,45 @@ def print_versions():
     print(f"WebKit2: {WebKit2.MAJOR_VERSION}.{WebKit2.MINOR_VERSION}.{WebKit2.MICRO_VERSION}")
 
 
+class KBrowserApplication(Gtk.Application):
+    """Single-instance app: relaunches focus the existing window and open any
+    passed URLs as new tabs instead of starting a second process."""
+
+    def __init__(self, urls, no_restore):
+        super().__init__(
+            application_id=APP_ID,
+            flags=Gio.ApplicationFlags.HANDLES_OPEN,
+        )
+        self.urls = list(urls)
+        self.no_restore = no_restore
+        self.browser = None
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+
+    def do_activate(self):
+        # First activation: build the whole UI (session restore, CLI URLs, home tab).
+        if self.browser is None:
+            self.browser = KBrowser(application=self, urls=self.urls, no_restore=self.no_restore)
+            self.browser.show()
+        else:
+            # Relaunch with no URLs: just present/focus the existing window.
+            self.browser._present_window()
+
+    def do_open(self, files, hint):
+        if self.browser is None:
+            self.browser = KBrowser(
+                application=self,
+                urls=[f.get_uri() for f in files],
+                no_restore=self.no_restore,
+            )
+            self.browser.show()
+        else:
+            for f in files:
+                self.browser.create_tab(url=f.get_uri(), focus=False)
+            self.browser._present_window()
+
+
 def main():
     parser = argparse.ArgumentParser(description="KBrowser - Lightweight web browser")
     parser.add_argument("urls", nargs="*", help="URLs to open")
@@ -2603,9 +2694,8 @@ def main():
         print_versions()
         sys.exit(0)
 
-    browser = KBrowser(urls=args.urls, no_restore=args.no_restore)
-    browser.show()
-    Gtk.main()
+    app = KBrowserApplication(urls=args.urls, no_restore=args.no_restore)
+    app.run(None)
 
 
 if __name__ == "__main__":
