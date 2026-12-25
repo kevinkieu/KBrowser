@@ -92,6 +92,33 @@ YOUTUBE_AD_PATHS = [
     "/youtubei/v1/player/ad_break",
 ]
 
+AD_COLLAPSE_CSS = r"""
+/* Collapse blank ad containers left after network blocking */
+ins.adsbygoogle,
+[id^="google_ads"],
+[id^="div-gpt-ad"],
+[class*="ad-container"],
+[class*="ads-container"],
+[class*="banner-ads"],
+[id*="banner_ads"],
+iframe[src*="doubleclick"],
+iframe[src*="googlesyndication"],
+iframe[src*="googleadservices"] {
+    display: none !important;
+    visibility: hidden !important;
+    height: 0 !important;
+    width: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+}
+/* Collapse empty ad wrapper divs with typical ad-like dimensions */
+div[id^="ad-wrapper"],
+div[class^="ad-wrapper"] {
+    display: none !important;
+}
+"""
+
 YOUTUBE_AD_SKIP_SCRIPT = r"""
 (function() {
     'use strict';
@@ -644,6 +671,7 @@ class KBrowser(Gtk.Window):
         self.compiled_filter = None
         self.filter_compile_error = None
         self.youtube_script = None
+        self.ad_collapse_style = None
 
         # Bookmarks state
         self.bookmarks = []
@@ -711,6 +739,19 @@ class KBrowser(Gtk.Window):
             except Exception as e:
                 self.youtube_script = None
                 print(f"Could not create YouTube script: {e}", file=sys.stderr)
+            
+            try:
+                self.ad_collapse_style = WebKit2.UserStyleSheet.new(
+                    AD_COLLAPSE_CSS,
+                    WebKit2.UserContentInjectedFrames.TOP_FRAME,
+                    WebKit2.UserStyleLevel.USER,
+                    None,
+                    ["*://*.youtube.com/*", "*://*.github.com/*",
+                     "*://*.google.com/*"]
+                )
+            except Exception as e:
+                self.ad_collapse_style = None
+                print(f"Could not create ad collapse style: {e}", file=sys.stderr)
             
             self._load_compiled_filter()
             
@@ -850,6 +891,7 @@ class KBrowser(Gtk.Window):
             return
         for webview, _, _, _, _, _ in self.tabs:
             self._add_filter_to_webview(webview)
+            self._add_ad_collapse_style_to_webview(webview)
 
     def _add_filter_to_webview(self, webview):
         if self.compiled_filter is None:
@@ -895,6 +937,29 @@ class KBrowser(Gtk.Window):
             user_content_manager.remove_script(self.youtube_script)
         except Exception as e:
             print(f"Could not remove YouTube script from webview: {e}", file=sys.stderr)
+    
+    def _add_ad_collapse_style_to_webview(self, webview):
+        if self.ad_collapse_style is None:
+            return
+        user_content_manager = webview.get_user_content_manager()
+        if user_content_manager is None:
+            user_content_manager = WebKit2.UserContentManager.new()
+            webview.set_user_content_manager(user_content_manager)
+        try:
+            user_content_manager.add_style_sheet(self.ad_collapse_style)
+        except Exception as e:
+            print(f"Could not add ad collapse style to webview: {e}", file=sys.stderr)
+    
+    def _remove_ad_collapse_style_from_webview(self, webview):
+        if self.ad_collapse_style is None:
+            return
+        user_content_manager = webview.get_user_content_manager()
+        if user_content_manager is None:
+            return
+        try:
+            user_content_manager.remove_style_sheet(self.ad_collapse_style)
+        except Exception as e:
+            print(f"Could not remove ad collapse style from webview: {e}", file=sys.stderr)
 
     def _toggle_ad_blocking(self):
         self.ad_blocking_enabled = not self.ad_blocking_enabled
@@ -907,6 +972,9 @@ class KBrowser(Gtk.Window):
             if self.youtube_script:
                 for webview, _, _, _, _, _ in self.tabs:
                     self._add_youtube_script_to_webview(webview)
+            if self.ad_collapse_style:
+                for webview, _, _, _, _, _ in self.tabs:
+                    self._add_ad_collapse_style_to_webview(webview)
             self.status_label.set_text("Đã bật chặn quảng cáo")
             if not self.compiled_filter:
                 self._compile_filter()
@@ -915,6 +983,7 @@ class KBrowser(Gtk.Window):
             for webview, _, _, _, _, _ in self.tabs:
                 self._remove_filter_from_webview(webview)
                 self._remove_youtube_script_from_webview(webview)
+                self._remove_ad_collapse_style_from_webview(webview)
             self.status_label.set_text("Đã tắt chặn quảng cáo")
         
         if hasattr(self, 'ad_block_toggle_btn'):
@@ -1215,6 +1284,9 @@ class KBrowser(Gtk.Window):
         
         if self.ad_blocking_enabled and self.youtube_script:
             self._add_youtube_script_to_webview(webview)
+        
+        if self.ad_blocking_enabled and self.ad_collapse_style:
+            self._add_ad_collapse_style_to_webview(webview)
 
         if url:
             webview.load_uri(url)
@@ -1358,8 +1430,12 @@ function doSearch(e) {{
         
         timeout_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.timeout_radio = {}
+        radio_group = []
         for minutes in [5, 15, 30, 60]:
-            radio = Gtk.RadioButton.new_with_label(None, f"{minutes} phút")
+            radio = Gtk.RadioButton.new_with_label_from_widget(
+                radio_group[0] if radio_group else None, f"{minutes} phút")
+            if not radio_group:
+                radio_group.append(radio)
             if minutes == 15:
                 radio.set_active(True)
             self.timeout_radio[minutes] = radio
@@ -1450,6 +1526,9 @@ function doSearch(e) {{
         
         if self.ad_blocking_enabled and self.youtube_script:
             self._add_youtube_script_to_webview(webview)
+        
+        if self.ad_blocking_enabled and self.ad_collapse_style:
+            self._add_ad_collapse_style_to_webview(webview)
         
         self._load_home_page(webview)
         self._start_idle_timer(tab_idx)
@@ -1874,8 +1953,7 @@ function doSearch(e) {{
         dialog = Gtk.Dialog(
             title="Lịch sử duyệt web",
             transient_for=self,
-            flags=Gtk.DialogFlags.MODAL,
-            buttons=None
+            flags=Gtk.DialogFlags.MODAL
         )
         dialog.set_default_size(600, 400)
         
@@ -2247,8 +2325,7 @@ function doSearch(e) {{
         dialog = Gtk.Dialog(
             title="Danh sách tải xuống",
             transient_for=self,
-            flags=Gtk.DialogFlags.MODAL,
-            buttons=None
+            flags=Gtk.DialogFlags.MODAL
         )
         dialog.set_default_size(700, 400)
         
@@ -2436,14 +2513,8 @@ function doSearch(e) {{
         find_bar.pack_end(close_btn, False, False, 0)
 
         main_box = self.get_child()
-        children = main_box.get_children()
-        for i, child in enumerate(children):
-            if isinstance(child, Gtk.Box) and child.get_orientation() == Gtk.Orientation.HORIZONTAL:
-                for c in child.get_children():
-                    if c == self.status_label:
-                        main_box.insert(find_bar, i)
-                        break
-                break
+        main_box.pack_start(find_bar, False, False, 0)
+        main_box.reorder_child(find_bar, len(main_box.get_children()) - 2)
 
         find_bar.show_all()
         entry.grab_focus()

@@ -2,6 +2,12 @@
 
 Trình duyệt web nhẹ cho Linux Mint, sử dụng Python 3 + GTK3 + WebKit2GTK 4.1.
 
+## Ảnh chụp màn hình
+
+Ảnh chụp thật giao diện KBrowser mở trang example.com (`docs/screenshot.png`):
+
+![KBrowser mở example.com](docs/screenshot.png)
+
 ## Tính năng
 
 ### Duyệt web cơ bản
@@ -25,6 +31,7 @@ Trình duyệt web nhẹ cho Linux Mint, sử dụng Python 3 + GTK3 + WebKit2GT
 ### Chặn quảng cáo
 - Bộ lọc EasyList + EasyPrivacy chuyển đổi: 14.369 quy tắc (chặn, ngoại lệ, ẩn khung quảng cáo), xem mục Bộ lọc quảng cáo EasyList ở cuối file
 - YouTube ad-skip script (tự động seek qua quảng cáo)
+- **Tự động thu gọn khung quảng cáo trống** sau khi chặn mạng (collapse blank ad containers) — áp dụng các selector phổ biến như `ins.adsbygoogle`, `[id^="google_ads"]`, `[class*="ad-container"]`, iframe quảng cáo; không áp dụng trên youtube.com, github.com, google.com
 - Bật/tắt bằng nút "Chặn quảng cáo" trên toolbar
 
 ### Dấu trang (Bookmarks)
@@ -122,6 +129,30 @@ python3 kbrowser.py --version    # In phiên bản rồi thoát
 
 KBrowser chạy single-instance: nếu đang mở và chạy lại `python3 kbrowser.py <URL>`, URL được mở thành tab mới trong cửa sổ hiện có và cửa sổ đó được đưa lên trước, không tạo tiến trình thứ hai. Chạy lại không có URL thì chỉ đưa cửa sổ hiện có lên trước. `--check` và `--version` hoạt động headless và thoát ngay, không phụ thuộc display hay phiên đang chạy.
 
+## Cài lối tắt vào Menu
+
+Repo có mẫu `kbrowser.desktop.in` và script `install.sh` để tạo lối tắt theo đường dẫn thật của repo (không hardcode đường dẫn máy nào):
+
+```bash
+./install.sh          # cài icon và tạo ~/.local/share/applications/kbrowser.desktop
+./install.sh --force  # ghi đè lối tắt đã có nội dung khác
+```
+
+Script chỉ ghi trong thư mục người dùng (`${XDG_DATA_HOME:-~/.local/share}`), không cần sudo. Nếu đã có `kbrowser.desktop` với nội dung khác, script dừng và không ghi đè trừ khi truyền `--force`.
+
+## Chạy test
+
+Bốn test không cần giao diện:
+
+```bash
+python3 test_store.py
+python3 test_completion.py
+python3 test_filter.py
+python3 test_downloads.py
+```
+
+Có thể kiểm tra thêm `python3 kbrowser.py --check` và `python3 -m py_compile kbrowser.py`.
+
 ## Yêu cầu
 
 - Python 3.10+ (máy Mint hiện tại 3.12)
@@ -138,6 +169,7 @@ sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1
 
 - User agent Safari để YouTube phát video đúng cách (Chrome UA làm YouTube gửi format không tương thích)
 - Ad-skip script chỉ detect qua class `ad-showing` của player, seek 1 lần đến 1.5s trước khi hết quảng cáo để tránh player bị đen
+- **Thu gọn khung quảng cáo trống**: CSS collapse chỉ áp dụng khi bật chặn quảng cáo, không đảm bảo phủ mọi site; nếu một site vẫn chừa khoảng trắng, đó là do selector chưa khớp
 - Tab riêng: dữ liệu hoàn toàn trong RAM, không ghi disk, tự đóng sau thời gian chờ không dùng
 
 
