@@ -16,6 +16,17 @@ Trình duyệt web nhẹ cho Linux Mint, sử dụng Python 3 + GTK3 + WebKit2GT
 - Tải xuống file
 - Persist cookies, localStorage, session
 
+### Treo tab nền (tiết kiệm RAM)
+- Tab bình thường không được xem quá **5 phút** (`SUSPEND_AFTER_SECONDS = 300`; có thể đổi tạm khi test bằng biến môi trường `KBROWSER_SUSPEND_SECONDS`) sẽ bị gỡ hẳn WebView; URL, tiêu đề, favicon vẫn được giữ trong trạng thái tab
+- Nhãn tab đang treo mờ đi, in nghiêng và có tiền tố `💤`; nội dung tab là trang giữ chỗ nhẹ
+- Chuyển tới hoặc bấm vào tab đang treo sẽ tạo lại WebView và tải lại URL; thanh địa chỉ hiện URL đã lưu ngay khi chọn tab (trước khi tải lại xong)
+- **Không bao giờ treo**: tab đang xem, tab riêng, tab trang chủ, tab đang phát âm thanh (`WebKitWebView.is_playing_audio()`). Lưu ý: API WebKit chỉ báo âm thanh, nên video đang phát nhưng đã tắt tiếng có thể bị coi là im và bị treo
+- **Khôi phục phiên lười (lazy restore)**: khi mở lại app, chỉ tab đầu tiên (đang hoạt động) được tải ngay; các tab còn lại bắt đầu ở trạng thái treo
+- Tab treo vẫn đóng được (Ctrl+W/nút đóng), vào stack khôi phục tab đã đóng (Ctrl+Shift+Z), được lưu trong `tabs.json` để khôi phục phiên; dấu trang và lịch sử không bị ảnh hưởng
+- **Tắt page cache** (`set_enable_page_cache(False)`) trên mọi WebView để bớt RAM; đánh đổi: nút Lùi/Tới có thể phải tải lại trang từ mạng thay vì lấy từ bộ nhớ đệm
+- **Cache đĩa**: đặt cache model của WebKit về `DOCUMENT_BROWSER` (chế độ nhỏ nhất), cache nằm ở `~/.cache/kbrowser/`. WebKitGTK không có API giới hạn dung lượng cache theo byte, nên KBrowser tự dọn các file cache cũ lúc khởi động để giữ thư mục cache tối đa khoảng 100 MB
+- **Chặn tự phát media nền**: bật `set_media_playback_requires_user_gesture(True)` trên mọi WebView (kể cả tab riêng) — video/âm thanh chỉ phát sau khi người dùng bấm; YouTube click-to-play và script tua quảng cáo không đổi
+
 ### Tab riêng (Private Tab)
 - Tạo tab riêng bằng Ctrl+Shift+T hoặc nút toolbar (tooltip "Tab riêng")
 - Tab riêng sử dụng WebKit2.WebsiteDataManager ephemeral (is_ephemeral=True)
@@ -142,13 +153,14 @@ Script chỉ ghi trong thư mục người dùng (`${XDG_DATA_HOME:-~/.local/sha
 
 ## Chạy test
 
-Bốn test không cần giao diện:
+Năm test không cần giao diện:
 
 ```bash
 python3 test_store.py
 python3 test_completion.py
 python3 test_filter.py
 python3 test_downloads.py
+python3 test_suspension.py
 ```
 
 Có thể kiểm tra thêm `python3 kbrowser.py --check` và `python3 -m py_compile kbrowser.py`.
@@ -170,7 +182,9 @@ sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1
 - User agent Safari để YouTube phát video đúng cách (Chrome UA làm YouTube gửi format không tương thích)
 - Ad-skip script chỉ detect qua class `ad-showing` của player, seek 1 lần đến 1.5s trước khi hết quảng cáo để tránh player bị đen
 - **Thu gọn khung quảng cáo trống**: CSS collapse chỉ áp dụng khi bật chặn quảng cáo, không đảm bảo phủ mọi site; nếu một site vẫn chừa khoảng trắng, đó là do selector chưa khớp
-- Tab riêng: dữ liệu hoàn toàn trong RAM, không ghi disk, tự đóng sau thời gian chờ không dùng
+- Tab riêng: dữ liệu hoàn toàn trong RAM, không ghi disk, tự đóng sau thời gian chờ không dùng, không bao giờ bị treo
+- Treo tab nền chỉ áp dụng cho tab bình thường; tab đang phim/âm thanh (có tiếng) không bị treo, còn video tắt tiếng có thể bị treo do giới hạn của `is_playing_audio()`
+- Tắt page cache làm Lùi/Tới có thể tải lại từ mạng; cache đĩa được dọn còn tối đa ~100 MB lúc khởi động vì WebKitGTK không có API giới hạn byte
 
 
 

@@ -51,6 +51,82 @@ BOOKMARKS_BAR_MAX_VISIBLE = 15
 CLOSED_TABS_MAX = 20
 DOWNLOADS_MAX = 100
 
+# WebKitGTK has no API to cap disk cache bytes. We use the smallest cache model
+# (DOCUMENT_BROWSER) and prune the cache directory at startup to this budget.
+WEBKIT_DISK_CACHE_MAX_BYTES = 100 * 1024 * 1024
+
+
+def trim_cache_directory(cache_dir: Path, max_bytes: int = WEBKIT_DISK_CACHE_MAX_BYTES) -> int:
+    """Delete oldest cache files until the cache directory is <= max_bytes.
+    Returns the number of bytes freed. Best-effort, never raises."""
+    freed = 0
+    try:
+        files = []
+        total = 0
+        for root, _dirs, names in os.walk(cache_dir):
+            for name in names:
+                path = Path(root) / name
+                try:
+                    st = path.stat()
+                except OSError:
+                    continue
+                if not path.is_file():
+                    continue
+                files.append((st.st_mtime, st.st_size, path))
+                total += st.st_size
+        if total <= max_bytes:
+            return 0
+        files.sort(key=lambda item: item[0])
+        for _mtime, size, path in files:
+            if total <= max_bytes:
+                break
+            try:
+                path.unlink()
+                total -= size
+                freed += size
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return freed
+
+
+# Background tab suspension: a normal tab not viewed for this many seconds
+# gets its WebView destroyed while URL/title/favicon stay in tab state.
+# Override for tests with env KBROWSER_SUSPEND_SECONDS (positive number).
+SUSPEND_AFTER_SECONDS = 300
+
+
+def resolve_suspend_after_seconds(env_value=None) -> float:
+    if env_value is None:
+        env_value = os.environ.get("KBROWSER_SUSPEND_SECONDS")
+    if env_value:
+        try:
+            value = float(env_value)
+            if value > 0:
+                return value
+        except (TypeError, ValueError):
+            pass
+    return float(SUSPEND_AFTER_SECONDS)
+
+
+def should_suspend_tab(suspended, is_current, is_private, is_home,
+                       playing_audio, last_viewed, now, suspend_after) -> bool:
+    """Pure decision for background tab suspension."""
+    if suspended:
+        return False
+    if is_current or is_private or is_home or playing_audio:
+        return False
+    if last_viewed is None:
+        return False
+    return (now - last_viewed) >= suspend_after
+
+
+def build_restore_plan(urls: list) -> list:
+    """Lazy session restore: only the first (active) tab loads eagerly;
+    every other restored tab starts suspended."""
+    return [(url, i != 0) for i, url in enumerate(urls)]
+
 # ============================================================================
 # AD BLOCKING RULES
 # ============================================================================
@@ -688,6 +764,13 @@ class KBrowser(Gtk.Window):
         # Closed tabs stack (NEW)
         self._closed_tabs = []  # Stack of {"url": str, "title": str}
 
+        # Background tab suspension state
+        self.suspend_after_seconds = resolve_suspend_after_seconds()
+        self._suspend_timer_id = None
+        self._destroyed = False
+        self._resuming_tab_idx = None
+        self._closing_tab = False
+
         # Build UI
         self._build_ui()
 
@@ -707,6 +790,7 @@ class KBrowser(Gtk.Window):
     def _setup_data_manager(self):
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        trim_cache_directory(CACHE_DIR)
 
         self.data_manager = WebKit2.WebsiteDataManager(
             base_data_directory=str(DATA_DIR),
@@ -722,6 +806,10 @@ class KBrowser(Gtk.Window):
 
         self.web_context = WebKit2.WebContext.new_with_website_data_manager(self.data_manager)
         self.web_context.set_preferred_languages(["vi-VN", "vi", "en-US", "en"])
+        # WebKitGTK exposes a cache model (DOCUMENT_BROWSER is the smallest
+        # disk-cache mode) and a cache directory, but no API to cap disk cache
+        # bytes; the base cache directory is set above on WebsiteDataManager.
+        self.web_context.set_cache_model(WebKit2.CacheModel.DOCUMENT_BROWSER)
 
     def _init_ad_blocking(self):
         try:
@@ -889,7 +977,9 @@ class KBrowser(Gtk.Window):
     def _apply_filter_to_all_tabs(self):
         if self.compiled_filter is None:
             return
-        for webview, _, _, _, _, _ in self.tabs:
+        for webview, _, _, _, _, _, _ in self.tabs:
+            if webview is None:
+                continue
             self._add_filter_to_webview(webview)
             self._add_ad_collapse_style_to_webview(webview)
 
@@ -970,17 +1060,21 @@ class KBrowser(Gtk.Window):
             if self.compiled_filter:
                 self._apply_filter_to_all_tabs()
             if self.youtube_script:
-                for webview, _, _, _, _, _ in self.tabs:
-                    self._add_youtube_script_to_webview(webview)
+                for webview, _, _, _, _, _, _ in self.tabs:
+                    if webview is not None:
+                        self._add_youtube_script_to_webview(webview)
             if self.ad_collapse_style:
-                for webview, _, _, _, _, _ in self.tabs:
-                    self._add_ad_collapse_style_to_webview(webview)
+                for webview, _, _, _, _, _, _ in self.tabs:
+                    if webview is not None:
+                        self._add_ad_collapse_style_to_webview(webview)
             self.status_label.set_text("Đã bật chặn quảng cáo")
             if not self.compiled_filter:
                 self._compile_filter()
                 self.status_label.set_text("Đang biên dịch bộ lọc chặn quảng cáo...")
         else:
-            for webview, _, _, _, _, _ in self.tabs:
+            for webview, _, _, _, _, _, _ in self.tabs:
+                if webview is None:
+                    continue
                 self._remove_filter_from_webview(webview)
                 self._remove_youtube_script_from_webview(webview)
                 self._remove_ad_collapse_style_from_webview(webview)
@@ -1231,16 +1325,18 @@ class KBrowser(Gtk.Window):
     # TAB MANAGEMENT
     # -------------------------------------------------------------------------
 
-    def create_tab(self, url=None, focus=True, background=False):
-        webview = WebKit2.WebView.new_with_context(self.web_context)
-        webview.get_settings().set_user_agent(USER_AGENT)
-
+    def _wire_webview(self, webview, load_changed_cb):
+        """Apply RAM/UX settings and connect signals common to all WebViews."""
         settings = webview.get_settings()
-        settings.set_enable_page_cache(True)
+        settings.set_user_agent(USER_AGENT)
+        # Page cache keeps full page snapshots in RAM; off everywhere.
+        settings.set_enable_page_cache(False)
+        # Block background autoplay: media playback needs a user gesture.
+        settings.set_media_playback_requires_user_gesture(True)
 
         webview.connect("notify::title", self._on_title_changed)
         webview.connect("notify::favicon", self._on_favicon_changed)
-        webview.connect("load-changed", self._on_load_changed)
+        webview.connect("load-changed", load_changed_cb)
         webview.connect("notify::uri", self._on_uri_changed)
         webview.connect("decide-policy", self._on_decide_policy)
         webview.connect("create", self._on_webview_create)
@@ -1253,15 +1349,16 @@ class KBrowser(Gtk.Window):
         webview.connect("permission-request", self._on_permission_request)
         webview.connect("load-failed-with-tls-errors", self._on_tls_error)
 
+    def _build_tab_label(self, initial_title="Tab mới", icon_name="text-html"):
         label_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         label_box.set_margin_start(4)
         label_box.set_margin_end(4)
 
         favicon_img = Gtk.Image()
-        favicon_img.set_from_icon_name("text-html", Gtk.IconSize.MENU)
+        favicon_img.set_from_icon_name(icon_name, Gtk.IconSize.MENU)
         label_box.pack_start(favicon_img, False, False, 0)
 
-        title_label = Gtk.Label(label="Tab mới")
+        title_label = Gtk.Label(label=initial_title)
         title_label.set_max_width_chars(20)
         label_box.set_size_request(170, -1)
         title_label.set_ellipsize(Pango.EllipsizeMode.END)
@@ -1273,20 +1370,43 @@ class KBrowser(Gtk.Window):
         label_box.pack_start(close_btn, False, False, 0)
 
         label_box.show_all()
+        return label_box, close_btn, favicon_img, title_label
+
+    def _apply_ad_components(self, webview):
+        if self.ad_blocking_enabled and self.compiled_filter:
+            self._add_filter_to_webview(webview)
+        if self.ad_blocking_enabled and self.youtube_script:
+            self._add_youtube_script_to_webview(webview)
+        if self.ad_blocking_enabled and self.ad_collapse_style:
+            self._add_ad_collapse_style_to_webview(webview)
+
+    def _new_tab_state(self, url=None, is_home=False, title=None):
+        return {
+            "url": url or "",
+            "title": title or ("Trang chủ KBrowser" if is_home else (url or "Tab mới")),
+            "favicon": None,
+            "suspended": False,
+            "last_viewed": GLib.get_monotonic_time() / 1_000_000.0,
+            "placeholder": None,
+            "is_home": is_home,
+        }
+
+    def create_tab(self, url=None, focus=True, background=False, suspended=False):
+        if suspended:
+            return self.create_suspended_tab(url, focus=focus)
+
+        webview = WebKit2.WebView.new_with_context(self.web_context)
+        self._wire_webview(webview, self._on_load_changed)
+
+        label_box, close_btn, favicon_img, title_label = self._build_tab_label()
 
         tab_idx = self.notebook.append_page(webview, label_box)
         webview.show()
-        
-        self.tabs.append((webview, label_box, close_btn, favicon_img, title_label, None))
 
-        if self.ad_blocking_enabled and self.compiled_filter:
-            self._add_filter_to_webview(webview)
-        
-        if self.ad_blocking_enabled and self.youtube_script:
-            self._add_youtube_script_to_webview(webview)
-        
-        if self.ad_blocking_enabled and self.ad_collapse_style:
-            self._add_ad_collapse_style_to_webview(webview)
+        state = self._new_tab_state(url=url, is_home=(url is None))
+        self.tabs.append((webview, label_box, close_btn, favicon_img, title_label, None, state))
+
+        self._apply_ad_components(webview)
 
         if url:
             webview.load_uri(url)
@@ -1297,6 +1417,73 @@ class KBrowser(Gtk.Window):
             self.notebook.set_current_page(tab_idx)
 
         return tab_idx
+
+    def create_suspended_tab(self, url, title=None, favicon=None, focus=False):
+        """Create a tab that starts suspended (placeholder page, no WebView)."""
+        display_title = title or url
+        label_box, close_btn, favicon_img, title_label = self._build_tab_label(
+            initial_title=display_title
+        )
+        if favicon is not None:
+            favicon_img.set_from_pixbuf(favicon)
+
+        placeholder = self._build_suspended_placeholder(display_title, url)
+        tab_idx = self.notebook.append_page(placeholder, label_box)
+        placeholder.show_all()
+
+        state = self._new_tab_state(url=url, is_home=False, title=display_title)
+        state["suspended"] = True
+        state["favicon"] = favicon
+        state["placeholder"] = placeholder
+        self._set_tab_label_visual(label_box, title_label, display_title, suspended=True)
+
+        self.tabs.append((None, label_box, close_btn, favicon_img, title_label, None, state))
+
+        if focus:
+            self.notebook.set_current_page(tab_idx)
+        return tab_idx
+
+    def _build_suspended_placeholder(self, title, url):
+        event_box = Gtk.EventBox()
+        event_box.set_visible_window(False)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_valign(Gtk.Align.CENTER)
+        box.set_halign(Gtk.Align.CENTER)
+        heading = Gtk.Label()
+        heading.set_markup("<b>💤 Tab đang treo để tiết kiệm RAM</b>")
+        url_label = Gtk.Label(label=url)
+        url_label.set_line_wrap(True)
+        url_label.set_max_width_chars(80)
+        url_label.set_opacity(0.7)
+        hint = Gtk.Label(label="Bấm vào đây hoặc chuyển tới tab này để tải lại trang.")
+        hint.set_opacity(0.7)
+        box.pack_start(heading, False, False, 0)
+        box.pack_start(url_label, False, False, 0)
+        box.pack_start(hint, False, False, 0)
+        event_box.add(box)
+        event_box.connect("button-press-event", self._on_placeholder_clicked)
+        event_box.show_all()
+        return event_box
+
+    def _on_placeholder_clicked(self, widget, event):
+        idx = self.notebook.get_current_page()
+        if 0 <= idx < len(self.tabs):
+            self._resume_tab(idx)
+        return False
+
+    def _set_tab_label_visual(self, label_box, title_label, title, suspended):
+        if suspended:
+            title_label.set_text(f"💤 {title or 'Tab'}")
+            attrs = Pango.AttrList()
+            attrs.insert(Pango.attr_style_new(Pango.Style.ITALIC))
+            title_label.set_attributes(attrs)
+            title_label.set_opacity(0.6)
+            label_box.set_tooltip_text(f"Tab đang treo: {title or ''}")
+        else:
+            title_label.set_text(title or "Tab mới")
+            title_label.set_attributes(None)
+            title_label.set_opacity(1.0)
+            label_box.set_tooltip_text(None)
 
     def _load_home_page(self, webview):
         webview.load_html(self._get_home_page_html(), "about:blank")
@@ -1466,51 +1653,18 @@ function doSearch(e) {{
         ephemeral_data_manager = WebKit2.WebsiteDataManager.new_ephemeral()
         ephemeral_context = WebKit2.WebContext.new_with_website_data_manager(ephemeral_data_manager)
         ephemeral_context.set_preferred_languages(["vi-VN", "vi", "en-US", "en"])
-        
+        ephemeral_context.set_cache_model(WebKit2.CacheModel.DOCUMENT_BROWSER)
+
         webview = WebKit2.WebView.new_with_context(ephemeral_context)
-        webview.get_settings().set_user_agent(USER_AGENT)
-        settings = webview.get_settings()
-        settings.set_enable_page_cache(True)
-        
-        webview.connect("notify::title", self._on_title_changed)
-        webview.connect("notify::favicon", self._on_favicon_changed)
-        webview.connect("load-changed", self._on_load_changed_private)
-        webview.connect("notify::uri", self._on_uri_changed)
-        webview.connect("decide-policy", self._on_decide_policy)
-        webview.connect("create", self._on_webview_create)
-        webview.connect("authenticate", self._on_authenticate)
-        webview.connect("insecure-content-detected", self._on_insecure_content)
-        webview.connect("load-failed", self._on_load_failed)
-        webview.connect("notify::estimated-load-progress", self._on_load_progress)
-        webview.connect("notify::can-go-back", self._on_can_go_back)
-        webview.connect("notify::can-go-forward", self._on_can_go_forward)
-        webview.connect("permission-request", self._on_permission_request)
-        webview.connect("load-failed-with-tls-errors", self._on_tls_error)
-        
-        label_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        label_box.set_margin_start(4)
-        label_box.set_margin_end(4)
-        
-        favicon_img = Gtk.Image()
-        favicon_img.set_from_icon_name("folder-secret-symbolic", Gtk.IconSize.MENU)
-        label_box.pack_start(favicon_img, False, False, 0)
-        
-        title_label = Gtk.Label(label="🔒 Tab riêng")
-        title_label.set_max_width_chars(20)
-        label_box.set_size_request(170, -1)
-        title_label.set_ellipsize(Pango.EllipsizeMode.END)
-        label_box.pack_start(title_label, True, True, 0)
-        
-        close_btn = Gtk.Button.new_from_icon_name("window-close-symbolic", Gtk.IconSize.MENU)
-        close_btn.set_relief(Gtk.ReliefStyle.NONE)
-        close_btn.connect("clicked", self._on_close_tab_clicked, len(self.tabs))
-        label_box.pack_start(close_btn, False, False, 0)
-        
-        label_box.show_all()
-        
+        self._wire_webview(webview, self._on_load_changed_private)
+
+        label_box, close_btn, favicon_img, title_label = self._build_tab_label(
+            initial_title="🔒 Tab riêng", icon_name="folder-secret-symbolic"
+        )
+
         tab_idx = self.notebook.append_page(webview, label_box)
         webview.show()
-        
+
         now = GLib.get_monotonic_time() / 1_000_000.0
         private_metadata = {
             "timeout_minutes": timeout_minutes,
@@ -1518,18 +1672,12 @@ function doSearch(e) {{
             "timer_id": None,
             "data_manager": ephemeral_data_manager
         }
-        
-        self.tabs.append((webview, label_box, close_btn, favicon_img, title_label, private_metadata))
-        
-        if self.ad_blocking_enabled and self.compiled_filter:
-            self._add_filter_to_webview(webview)
-        
-        if self.ad_blocking_enabled and self.youtube_script:
-            self._add_youtube_script_to_webview(webview)
-        
-        if self.ad_blocking_enabled and self.ad_collapse_style:
-            self._add_ad_collapse_style_to_webview(webview)
-        
+        state = self._new_tab_state(url=None, is_home=True, title="🔒 Tab riêng")
+
+        self.tabs.append((webview, label_box, close_btn, favicon_img, title_label, private_metadata, state))
+
+        self._apply_ad_components(webview)
+
         self._load_home_page(webview)
         self._start_idle_timer(tab_idx)
         self.notebook.set_current_page(tab_idx)
@@ -1540,7 +1688,7 @@ function doSearch(e) {{
         if tab_idx < 0 or tab_idx >= len(self.tabs):
             return
         
-        webview, _, _, _, _, private_metadata = self.tabs[tab_idx]
+        webview, _, _, _, _, private_metadata, _ = self.tabs[tab_idx]
         if private_metadata is None:
             return
         
@@ -1557,7 +1705,7 @@ function doSearch(e) {{
         if tab_idx < 0:
             return False
         
-        webview, _, _, _, _, private_metadata = self.tabs[tab_idx]
+        webview, _, _, _, _, private_metadata, _ = self.tabs[tab_idx]
         if private_metadata is None:
             return False
         
@@ -1576,7 +1724,7 @@ function doSearch(e) {{
         if tab_idx < 0 or tab_idx >= len(self.tabs):
             return
         
-        webview, label_box, _, _, _, private_metadata = self.tabs[tab_idx]
+        webview, label_box, _, _, _, private_metadata, _ = self.tabs[tab_idx]
         if private_metadata is None:
             return
         
@@ -1593,7 +1741,7 @@ function doSearch(e) {{
         if tab_idx < 0 or tab_idx >= len(self.tabs):
             return
         
-        webview, label_box, close_btn, favicon_img, title_label, private_metadata = self.tabs[tab_idx]
+        webview, label_box, close_btn, favicon_img, title_label, private_metadata, _ = self.tabs[tab_idx]
         if private_metadata is None:
             return
         
@@ -1605,7 +1753,7 @@ function doSearch(e) {{
         self.notebook.remove_page(tab_idx)
         self.tabs.pop(tab_idx)
         
-        for i, (_, _, cb, _, _, _) in enumerate(self.tabs):
+        for i, (_, _, cb, _, _, _, _) in enumerate(self.tabs):
             cb.disconnect_by_func(self._on_close_tab_clicked)
             cb.connect("clicked", self._on_close_tab_clicked, i)
         
@@ -1613,13 +1761,14 @@ function doSearch(e) {{
             self.create_tab(focus=True)
         else:
             self.current_tab_idx = min(tab_idx, len(self.tabs) - 1)
-            self._update_current_tab()
+            self.notebook.set_current_page(self.current_tab_idx)
+            self._activate_current_tab()
 
     def _reset_idle_timer(self, tab_idx):
         if tab_idx < 0 or tab_idx >= len(self.tabs):
             return
         
-        webview, _, _, _, _, private_metadata = self.tabs[tab_idx]
+        webview, _, _, _, _, private_metadata, _ = self.tabs[tab_idx]
         if private_metadata is None:
             return
         
@@ -1630,24 +1779,33 @@ function doSearch(e) {{
         if idx < 0 or idx >= len(self.tabs):
             return
 
-        webview, label_box, close_btn, favicon_img, title_label, private_metadata = self.tabs[idx]
+        webview, label_box, close_btn, favicon_img, title_label, private_metadata, state = self.tabs[idx]
 
         if private_metadata is not None:
             self._close_private_tab(idx)
             return
 
-        # Record closed tab (NEW) - normal tabs only, not home page
-        uri = webview.get_uri()
-        title = webview.get_title() or uri
+        # Record closed tab (NEW) - normal tabs only, not home page.
+        # Suspended tabs keep url/title in state (no WebView alive).
+        if webview is not None:
+            uri = webview.get_uri()
+            title = webview.get_title() or uri
+        else:
+            uri = state.get("url")
+            title = state.get("title") or uri
         if uri and not uri.startswith("about:") and uri != "about:blank":
             self._push_closed_tab(uri, title)
 
         self._save_session()
 
-        self.notebook.remove_page(idx)
-        self.tabs.pop(idx)
+        self._closing_tab = True
+        try:
+            self.notebook.remove_page(idx)
+            self.tabs.pop(idx)
+        finally:
+            self._closing_tab = False
 
-        for i, (_, _, cb, _, _, _) in enumerate(self.tabs):
+        for i, (_, _, cb, _, _, _, _) in enumerate(self.tabs):
             cb.disconnect_by_func(self._on_close_tab_clicked)
             cb.connect("clicked", self._on_close_tab_clicked, i)
 
@@ -1655,7 +1813,201 @@ function doSearch(e) {{
             self.create_tab(focus=True)
         else:
             self.current_tab_idx = min(idx, len(self.tabs) - 1)
+            self.notebook.set_current_page(self.current_tab_idx)
+            self._activate_current_tab()
+
+    # -------------------------------------------------------------------------
+    # BACKGROUND TAB SUSPENSION
+    # -------------------------------------------------------------------------
+
+    def _start_suspend_timer(self):
+        if self._suspend_timer_id is not None or self._destroyed:
+            return
+        interval = max(1, int(min(15, self.suspend_after_seconds)))
+        self._suspend_timer_id = GLib.timeout_add_seconds(
+            interval, self._check_suspend_tabs
+        )
+
+    def _check_suspend_tabs(self):
+        if self._destroyed:
+            self._suspend_timer_id = None
+            return False
+        now = GLib.get_monotonic_time() / 1_000_000.0
+        for idx in list(range(len(self.tabs))):
+            self._maybe_suspend_tab(idx, now)
+        return True
+
+    def _maybe_suspend_tab(self, idx, now=None, force=False):
+        if idx < 0 or idx >= len(self.tabs):
+            return False
+        if self._resuming_tab_idx == idx:
+            return False
+        webview, label_box, close_btn, favicon_img, title_label, private_metadata, state = self.tabs[idx]
+        is_current = (idx == self.current_tab_idx) or (self.notebook.get_current_page() == idx)
+        playing_audio = False
+        if webview is not None:
+            try:
+                playing_audio = webview.is_playing_audio()
+            except Exception:
+                playing_audio = False
+        if now is None:
+            now = GLib.get_monotonic_time() / 1_000_000.0
+        if force:
+            eligible = (not state.get("suspended")
+                        and not is_current
+                        and private_metadata is None
+                        and not state.get("is_home")
+                        and not playing_audio)
+        else:
+            eligible = should_suspend_tab(
+                suspended=state.get("suspended", False),
+                is_current=is_current,
+                is_private=private_metadata is not None,
+                is_home=state.get("is_home", False),
+                playing_audio=playing_audio,
+                last_viewed=state.get("last_viewed"),
+                now=now,
+                suspend_after=self.suspend_after_seconds,
+            )
+        if not eligible:
+            return False
+        return self._suspend_tab(idx)
+
+    def _suspend_tab(self, idx):
+        webview, label_box, close_btn, favicon_img, title_label, private_metadata, state = self.tabs[idx]
+        if webview is None or private_metadata is not None:
+            return False
+        # Never suspend the active tab, a home tab, or a tab playing audio.
+        if idx == self.current_tab_idx or self.notebook.get_current_page() == idx:
+            return False
+        if state.get("is_home"):
+            return False
+        try:
+            if webview.is_playing_audio():
+                return False
+        except Exception:
+            pass
+
+        uri = webview.get_uri()
+        if not uri or uri.startswith("about:"):
+            return False
+        title = webview.get_title() or state.get("title") or uri
+        favicon = None
+        try:
+            favicon = webview.get_favicon()
+        except Exception:
+            favicon = None
+
+        state["url"] = uri
+        state["title"] = title
+        state["last_viewed"] = GLib.get_monotonic_time() / 1_000_000.0
+        if favicon is not None:
+            state["favicon"] = favicon
+            favicon_img.set_from_pixbuf(favicon)
+
+        placeholder = self._build_suspended_placeholder(title, uri)
+        self._resuming_tab_idx = idx
+        try:
+            try:
+                webview.stop_loading()
+            except Exception:
+                pass
+            # Remove and re-insert at the same index (non-current page):
+            # tab label widget and tab order stay intact.
+            self.notebook.remove_page(idx)
+            self.notebook.insert_page(placeholder, label_box, idx)
+            placeholder.show_all()
+            self._set_tab_label_visual(label_box, title_label, title, suspended=True)
+            self._collapse_webview(webview)
+            self.tabs[idx] = (None, label_box, close_btn, favicon_img, title_label, None, state)
+            state["suspended"] = True
+            state["placeholder"] = placeholder
+            state["last_viewed"] = GLib.get_monotonic_time() / 1_000_000.0
+        finally:
+            self._resuming_tab_idx = None
+            current = self.notebook.get_current_page()
+            if 0 <= current < len(self.tabs):
+                self.current_tab_idx = current
+        self.status_label.set_text(f"Đã treo tab để tiết kiệm RAM: {title}")
+        return True
+
+    def _collapse_webview(self, webview):
+        """Destroy the WebView and drop references so WebKit can free memory."""
+        try:
+            webview.destroy()
+        except Exception:
+            pass
+
+    def _resume_tab(self, idx):
+        if idx < 0 or idx >= len(self.tabs):
+            return False
+        webview, label_box, close_btn, favicon_img, title_label, private_metadata, state = self.tabs[idx]
+        if not state.get("suspended"):
+            return False
+        if self._resuming_tab_idx == idx:
+            return False
+
+        url = state.get("url") or ""
+        title = state.get("title") or url or "Tab mới"
+        self._resuming_tab_idx = idx
+        try:
+            new_webview = WebKit2.WebView.new_with_context(self.web_context)
+            self._wire_webview(new_webview, self._on_load_changed)
+            self._apply_ad_components(new_webview)
+
+            was_current = (idx == self.current_tab_idx)
+            self.notebook.remove_page(idx)
+            self.notebook.insert_page(new_webview, label_box, idx)
+            self.tabs[idx] = (new_webview, label_box, close_btn, favicon_img, title_label, None, state)
+            state["suspended"] = False
+            state["placeholder"] = None
+            state["last_viewed"] = GLib.get_monotonic_time() / 1_000_000.0
+            new_webview.show()
+            self._set_tab_label_visual(label_box, title_label, title, suspended=False)
+
+            if was_current:
+                self.notebook.set_current_page(idx)
+                self.current_tab_idx = idx
+            self._update_current_tab_after_resume(idx)
+
+            if url and not url.startswith("about:"):
+                new_webview.load_uri(url)
+            else:
+                self._load_home_page(new_webview)
+        finally:
+            self._resuming_tab_idx = None
+        return True
+
+    def _update_current_tab_after_resume(self, idx):
+        if idx == self.current_tab_idx:
             self._update_current_tab()
+            self._reset_idle_timer(idx)
+
+    def _schedule_resume_current(self, idx):
+        if self._resuming_tab_idx is not None:
+            return
+
+        def _do_resume():
+            if self._destroyed or idx < 0 or idx >= len(self.tabs):
+                return False
+            if self.notebook.get_current_page() != idx:
+                return False
+            state = self.tabs[idx][6]
+            if state.get("suspended"):
+                self._resume_tab(idx)
+            return False
+
+        GLib.idle_add(_do_resume)
+
+    def _activate_current_tab(self):
+        """Bring current page's tab to a usable state (resume if suspended)."""
+        idx = self.current_tab_idx
+        if idx < 0 or idx >= len(self.tabs):
+            return
+        self._update_current_tab()
+        state = self.tabs[idx][6]
+        if state.get("suspended"):
+            self._schedule_resume_current(idx)
 
     # -------------------------------------------------------------------------
     # CLOSED TAB STACK (NEW)
@@ -1696,14 +2048,23 @@ function doSearch(e) {{
         if self.current_tab_idx < 0 or self.current_tab_idx >= len(self.tabs):
             return
 
-        webview, _, _, _, _, _ = self.tabs[self.current_tab_idx]
+        webview, _, _, _, _, _, state = self.tabs[self.current_tab_idx]
 
-        uri = webview.get_uri()
+        if webview is not None:
+            uri = webview.get_uri() or state.get("url")
+            can_back = webview.can_go_back()
+            can_forward = webview.can_go_forward()
+        else:
+            uri = state.get("url")
+            can_back = False
+            can_forward = False
+
+        # Suspended tab selected: show stored URL before reload starts.
         if uri and not uri.startswith("about:"):
             self.address_entry.set_text(uri)
 
-        self.back_btn.set_sensitive(webview.can_go_back())
-        self.forward_btn.set_sensitive(webview.can_go_forward())
+        self.back_btn.set_sensitive(can_back)
+        self.forward_btn.set_sensitive(can_forward)
 
         self._update_bookmark_star_state(uri)
 
@@ -1711,7 +2072,12 @@ function doSearch(e) {{
         idx = self.notebook.get_current_page()
         if 0 <= idx < len(self.tabs):
             self.current_tab_idx = idx
-            self.tabs[idx][0].load_uri(url)
+            state = self.tabs[idx][6]
+            if self.tabs[idx][0] is None:
+                state["url"] = url
+                self._resume_tab(idx)
+            else:
+                self.tabs[idx][0].load_uri(url)
         else:
             self.create_tab(url=url, focus=True)
 
@@ -1785,9 +2151,19 @@ function doSearch(e) {{
         self._show_find_bar()
 
     def _on_tab_switch(self, notebook, page, page_num):
+        if self._closing_tab or self._resuming_tab_idx is not None:
+            return
+        now = GLib.get_monotonic_time() / 1_000_000.0
+        # Mark previous tab as no longer viewed at this moment.
+        if 0 <= self.current_tab_idx < len(self.tabs):
+            self.tabs[self.current_tab_idx][6]["last_viewed"] = now
         self.current_tab_idx = page_num
+        if 0 <= page_num < len(self.tabs):
+            self.tabs[page_num][6]["last_viewed"] = now
         self._update_current_tab()
         self._reset_idle_timer(page_num)
+        if 0 <= page_num < len(self.tabs) and self.tabs[page_num][6].get("suspended"):
+            self._schedule_resume_current(page_num)
 
     def _on_page_added(self, notebook, child, page_num):
         pass
@@ -1806,7 +2182,7 @@ function doSearch(e) {{
         if self.current_tab_idx < 0 or self.current_tab_idx >= len(self.tabs):
             return
         
-        webview, _, _, _, _, _ = self.tabs[self.current_tab_idx]
+        webview, _, _, _, _, _, _ = self.tabs[self.current_tab_idx]
         uri = webview.get_uri()
         title = webview.get_title() or uri
         
@@ -1922,7 +2298,7 @@ function doSearch(e) {{
         if self.current_tab_idx < 0 or self.current_tab_idx >= len(self.tabs):
             return False
         
-        webview, _, _, _, _, _ = self.tabs[self.current_tab_idx]
+        webview, _, _, _, _, _, _ = self.tabs[self.current_tab_idx]
         uri = webview.get_uri()
         title = webview.get_title() or uri
         
@@ -2111,16 +2487,19 @@ function doSearch(e) {{
 
     def _on_title_changed(self, webview, param):
         title = webview.get_title()
-        for i, (wv, _, _, _, title_label, _) in enumerate(self.tabs):
+        for i, (wv, _, _, _, title_label, _, state) in enumerate(self.tabs):
             if wv == webview:
                 title_label.set_text(title or "Tab mới")
+                if title:
+                    state["title"] = title
                 break
 
     def _on_favicon_changed(self, webview, favicon):
-        for i, (wv, label_box, _, favicon_img, _, _) in enumerate(self.tabs):
+        for i, (wv, label_box, _, favicon_img, _, _, state) in enumerate(self.tabs):
             if wv == webview:
                 if favicon:
                     favicon_img.set_from_pixbuf(favicon)
+                    state["favicon"] = favicon
                 else:
                     favicon_img.set_from_icon_name("text-html", Gtk.IconSize.MENU)
                 break
@@ -2152,8 +2531,14 @@ function doSearch(e) {{
 
     def _on_uri_changed(self, webview, param):
         uri = webview.get_uri()
+        tab_idx = next((i for i, t in enumerate(self.tabs) if t[0] is webview), -1)
+        if tab_idx >= 0 and uri:
+            state = self.tabs[tab_idx][6]
+            if not uri.startswith("about:"):
+                state["url"] = uri
+                state["is_home"] = False
         if self.current_tab_idx >= 0:
-            wv, _, _, _, _, _ = self.tabs[self.current_tab_idx]
+            wv, _, _, _, _, _, _ = self.tabs[self.current_tab_idx]
             if wv == webview:
                 if uri and not uri.startswith("about:"):
                     self.address_entry.set_text(uri)
@@ -2168,13 +2553,13 @@ function doSearch(e) {{
 
     def _on_can_go_back(self, webview, param):
         if self.current_tab_idx >= 0:
-            wv, _, _, _, _, _ = self.tabs[self.current_tab_idx]
+            wv, _, _, _, _, _, _ = self.tabs[self.current_tab_idx]
             if wv == webview:
                 self.back_btn.set_sensitive(webview.can_go_back())
 
     def _on_can_go_forward(self, webview, param):
         if self.current_tab_idx >= 0:
-            wv, _, _, _, _, _ = self.tabs[self.current_tab_idx]
+            wv, _, _, _, _, _, _ = self.tabs[self.current_tab_idx]
             if wv == webview:
                 self.forward_btn.set_sensitive(webview.can_go_forward())
 
@@ -2619,10 +3004,13 @@ function doSearch(e) {{
 
     def _save_session(self):
         urls = []
-        for webview, _, _, _, _, private_metadata in self.tabs:
+        for webview, _, _, _, _, private_metadata, state in self.tabs:
             if private_metadata is not None:
                 continue
-            uri = webview.get_uri()
+            if webview is not None:
+                uri = webview.get_uri()
+            else:
+                uri = state.get("url")
             if uri and not uri.startswith("about:"):
                 urls.append(uri)
 
@@ -2634,28 +3022,41 @@ function doSearch(e) {{
     def _restore_or_open_tabs(self):
         self._setup_downloads()
 
+        # Explicit CLI URLs: load all of them (used for direct launches/tests).
         if self.urls_to_restore:
             for url in self.urls_to_restore:
                 self.create_tab(url=url, focus=False)
             if self.tabs:
                 self.notebook.set_current_page(0)
+            self._start_suspend_timer()
             return
 
+        # Lazy session restore: only the first tab loads now; the rest start
+        # suspended as lightweight placeholders.
         if not self.no_restore and SESSION_FILE.exists():
             try:
                 with open(SESSION_FILE, "r") as f:
                     urls = json.load(f)
-                for url in urls:
-                    self.create_tab(url=url, focus=False)
-                if self.tabs:
+                if isinstance(urls, list) and urls:
+                    for url, suspended in build_restore_plan(urls):
+                        if suspended:
+                            self.create_suspended_tab(url, focus=False)
+                        else:
+                            self.create_tab(url=url, focus=False)
                     self.notebook.set_current_page(0)
-                return
+                    self._start_suspend_timer()
+                    return
             except (json.JSONDecodeError, IOError):
                 pass
 
         self.create_tab(focus=True)
+        self._start_suspend_timer()
 
     def _on_destroy(self, widget):
+        self._destroyed = True
+        if self._suspend_timer_id is not None:
+            GLib.source_remove(self._suspend_timer_id)
+            self._suspend_timer_id = None
         self._save_session()
         if self.get_application() is not None:
             self.get_application().quit()

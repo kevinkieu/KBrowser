@@ -6,7 +6,7 @@ Trình duyệt nhẹ cho Linux Mint, lấy cảm hứng từ Madify (trình duy�
 
 - **Python 3.12 + GTK3 + WebKit2GTK 4.1** qua PyGObject (`gi.repository`). Không phụ thuộc thư viện Python ngoài. Không cài thêm gói hệ thống, không sudo.
 - Nhân duyệt web là WebKit hệ thống (bản 2.52.6 trên máy chủ dự án). Hệ thống cập nhật nhân, app không tự mang nhân.
-- Toàn bộ app nằm trong **một file `kbrowser.py`** (khoảng 2.600 dòng). `test_store.py`, `test_completion.py`, `test_filter.py`, `test_downloads.py` là test không cần giao diện. `filters.json` là bộ lọc quảng cáo EasyList đã chuyển đổi, `tools/build_filter.py` là công cụ cập nhật nó. CI GitHub Actions (`.github/workflows/ci.yml`) tự chạy cả bốn test mỗi lần đẩy lên main. `kbrowser.svg/png` là icon chữ K tím; `kbrowser.desktop.in` (mẫu) + `install.sh` tạo lối tắt Menu theo đường dẫn thật của repo, không hardcode; `LICENSE` là MIT; `docs/screenshot.png` là ảnh chụp màn hình thật.
+- Toàn bộ app nằm trong **một file `kbrowser.py`** (khoảng 2.900 dòng). `test_store.py`, `test_completion.py`, `test_filter.py`, `test_downloads.py`, `test_suspension.py` là test không cần giao diện. `filters.json` là bộ lọc quảng cáo EasyList đã chuyển đổi, `tools/build_filter.py` là công cụ cập nhật nó. CI GitHub Actions (`.github/workflows/ci.yml`) tự chạy cả năm test mỗi lần đẩy lên main. `kbrowser.svg/png` là icon chữ K tím; `kbrowser.desktop.in` (mẫu) + `install.sh` tạo lối tắt Menu theo đường dẫn thật của repo, không hardcode; `LICENSE` là MIT; `docs/screenshot.png` là ảnh chụp màn hình thật.
 - Chạy: `python3 kbrowser.py` (nhận URL làm tham số, `--no-restore` bỏ khôi phục tab, `--check` in phiên bản rồi thoát, `--version`). App chạy single-instance (Gtk.Application, `APP_ID = io.github.kevinkieu.KBrowser`): chạy lại khi đã mở thì URL được mở thành tab mới trong cửa sổ hiện có và cửa sổ được đưa lên trước, không tạo tiến trình thứ hai; chạy lại không có URL thì chỉ đưa cửa sổ hiện có lên trước. `--check`/`--version` vẫn headless, thoát ngay, không phụ thuộc display hay phiên đang chạy.
 - Dữ liệu người dùng nằm NGOÀI repo: `~/.local/share/kbrowser/` (cookies.sqlite, tabs.json, settings.json, history.json, bookmarks.json, downloads.json, content-filters/) và đệm ở `~/.cache/kbrowser/`. Không bao giờ đưa dữ liệu này vào git.
 
@@ -26,6 +26,7 @@ Trình duyệt nhẹ cho Linux Mint, lấy cảm hứng từ Madify (trình duy�
 12. **Khôi phục tab đã đóng**: Ctrl+Shift+Z hoặc nút toolbar khôi phục tab gần nhất. Stack trong memory tối đa 20 tab (không tính tab riêng và trang chủ). Empty stack: status "Không có tab nào để khôi phục".
 13. **An toàn mặc định**: quyền vị trí/thông báo/camera/micro bị từ chối kèm thông báo; lỗi chứng chỉ TLS hiện hộp thoại, mặc định dừng, người dùng có thể đi tiếp cho máy chủ đó; liên kết mở cửa sổ mới thành tab mới.
 14. **Trang chủ** tự dựng bằng load_html: ô tìm kiếm + lối tắt + dấu trang, không tài nguyên ngoài.
+15. **Treo tab nền tiết kiệm RAM**: tab bình thường không được xem quá 5 phút (`SUSPEND_AFTER_SECONDS = 300`, đổi tạm bằng env `KBROWSER_SUSPEND_SECONDS` khi test) bị gỡ WebView, giữ URL/tiêu đề/favicon trong tab state; nhãn tab mờ/in nghiêng có `💤`; chuyển tới hoặc bấm tab treo tạo lại WebView và tải URL, thanh địa chỉ hiện URL đã lưu ngay khi chọn. Không treo: tab hiện tại, tab riêng, tab trang chủ, tab đang phát âm thanh (`is_playing_audio()`; giới hạn: video tắt tiếng có thể bị coi là im). Tab treo vẫn đóng được, vào stack khôi phục tab đã đóng, được lưu vào `tabs.json`, không ảnh hưởng dấu trang/lịch sử. **Khôi phục phiên lười**: chỉ tab đầu tiên tải ngay, các tab còn lại bắt đầu treo. **Tắt page cache** (`set_enable_page_cache(False)`) mọi WebView (đánh đổi Lùi/Tới có thể tải lại từ mạng). **Cache đĩa**: cache model `DOCUMENT_BROWSER`, thư mục `~/.cache/kbrowser`; WebKitGTK không có API giới hạn cache theo byte nên KBrowser tự dọn file cũ lúc khởi động còn tối đa ~100 MB. **Chặn tự phát media nền**: `set_media_playback_requires_user_gesture(True)` mọi WebView (kể cả tab riêng); YouTube click-to-play và ad-skip giữ nguyên.
 
 ## Quyết định không được đổi ngược (đều đã trả giá bằng lỗi thật)
 
@@ -37,6 +38,10 @@ Trình duyệt nhẹ cho Linux Mint, lấy cảm hứng từ Madify (trình duy�
 - **Nạp bộ lọc quảng cáo đệm phải chờ xong mới quyết biên dịch lại**, nếu không mỗi lần mở app đều biên dịch lại từ đầu.
 - **Tab tạo sau khi cửa sổ đã hiện phải gọi `webview.show()`**, nếu không trang trắng và không thấy tab.
 - **Cập nhật trạng thái nút sao bằng mã phải chặn handler** (cờ `_updating_star_state`), nếu không chuyển trang sẽ hiện thông báo "Đã bỏ dấu trang" sai.
+- **Tab treo không được là tab hiện tại, tab riêng, tab trang chủ hay tab đang phát âm thanh**, và tab treo phải giữ URL/tiêu đề/favicon trong state để đóng tab, khôi phục tab đã đóng, lưu phiên và hiện URL trên thanh địa chỉ trước khi tải lại xong. Không đổi ngược thành treo cả tab hiện tại hay tab riêng.
+- **Khôi phục phiên phải lười** (chỉ tab đầu tải ngay, tab khác dựng placeholder treo) để mở lại 4 tab không ngốn hơn 1 GB RAM.
+- **Không bật lại page cache hay tự phát media nền**: `set_enable_page_cache(False)` và `set_media_playback_requires_user_gesture(True)` nằm trong `_wire_webview` cho mọi WebView (kể cả tab riêng).
+- **Gỡ WebView khi treo phải giữ đúng thứ tự trang Notebook** (remove_page rồi insert_page placeholder cùng vị trí, giữ nguyên label_box) và khi resume phải chống đệ quy switch-page bằng cờ `_resuming_tab_idx`.
 - README phải khớp tính năng thật. Đã có lần README ghi tính năng chưa làm như đã có; kiểm chứng phải đối chiếu README với code.
 
 ## Giới hạn đã biết (ghi trung thực, đừng hứa hơn)
@@ -44,6 +49,7 @@ Trình duyệt nhẹ cho Linux Mint, lấy cảm hứng từ Madify (trình duy�
 - Không có tiện ích mở rộng Chrome/Firefox. Không phát video DRM (Netflix...) vì WebKitGTK thiếu Widevine. Passkey gần như không dùng được.
 - Chặn quảng cáo là bản chuyển đổi rút gọn của EasyList + EasyPrivacy (14.369 quy tắc), quy tắc biểu thức phức tạp WebKit không diễn đạt được bị bỏ qua nên không phủ toàn bộ như uBlock Origin; quảng cáo trong luồng video YouTube chỉ tua/bỏ qua được, không gỡ khỏi luồng.
 - **Thu gọn khung quảng cáo trống** không đảm bảo phủ mọi site; nếu một site vẫn chừa khoảng trắng, đó là do selector chưa khớp.
+- **Treo tab nền** nhận diện media đang phát bằng `WebKitWebView.is_playing_audio()`; API chỉ báo âm thanh nên video đang phát nhưng tắt tiếng vẫn có thể bị treo, và tab chưa bấm play thì bị treo bình thường. WebKitGTK không có API chặn dung lượng cache theo byte; KBrowser chỉ dọn cache cũ còn ~100 MB lúc khởi động.
 - Chưa có quản lý mật khẩu/tự điền (lát lớn còn lại của bản Mint).
 - Chưa kiểm chứng tay đầy đủ: đăng nhập giữ phiên sau đóng/mở, gõ tiếng Việt fcitx5, tải file, dấu trang/tab riêng trên máy thật.
 
@@ -56,7 +62,7 @@ Trình duyệt nhẹ cho Linux Mint, lấy cảm hứng từ Madify (trình duy�
 
 - Đọc file này trước khi sửa. Sửa đúng lát được giao, không tự mở rộng phạm vi.
 - **Làm xong báo cáo kết quả, KHÔNG tự commit/push.** Sếp duyệt mới commit. Thông điệp commit tiếng Việt.
-- Kiểm chứng thật trước khi báo xong, không chỉ kiểm tra cú pháp: `python3 -m py_compile kbrowser.py`, `python3 kbrowser.py --check`, `python3 test_store.py`, `python3 test_completion.py`, `python3 test_filter.py`, `python3 test_downloads.py`, và mở giao diện thật `DISPLAY=:0 timeout 12 python3 -u kbrowser.py --no-restore https://example.com` (sống tới hết giờ, mã thoát 124, không traceback), tương tự một URL YouTube. Test giao diện cần `DISPLAY=:0`.
+- Kiểm chứng thật trước khi báo xong, không chỉ kiểm tra cú pháp: `python3 -m py_compile kbrowser.py`, `python3 kbrowser.py --check`, `python3 test_store.py`, `python3 test_completion.py`, `python3 test_filter.py`, `python3 test_downloads.py`, `python3 test_suspension.py`, và mở giao diện thật `DISPLAY=:0 timeout 12 python3 -u kbrowser.py --no-restore https://example.com` (sống tới hết giờ, mã thoát 124, không traceback), tương tự một URL YouTube. Test giao diện cần `DISPLAY=:0`.
 - Không để tiến trình nền còn sót sau khi xong (worker, test, trình duyệt thử). Tắt hết.
 - Không cài gói, không sudo, không đưa key/mật khẩu/token vào code hay tài liệu.
 - Báo cáo mặc định tiếng Anh; tài liệu trong dự án (README, file này) tiếng Việt.
