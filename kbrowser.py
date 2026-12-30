@@ -1308,6 +1308,7 @@ class KBrowser(Gtk.Window):
         parent.pack_start(self.bookmarks_bar, False, False, 0)
         
         self.bookmarks_overflow_btn = Gtk.Button.new_with_label("»")
+        self.bookmarks_overflow_btn.set_no_show_all(True)
         self.bookmarks_overflow_btn.set_tooltip_text("Thêm dấu trang")
         self.bookmarks_overflow_btn.connect("clicked", self._on_bookmarks_overflow)
         self.bookmarks_bar.pack_end(self.bookmarks_overflow_btn, False, False, 0)
