@@ -96,6 +96,23 @@ def trim_cache_directory(cache_dir: Path, max_bytes: int = WEBKIT_DISK_CACHE_MAX
 # Override for tests with env KBROWSER_SUSPEND_SECONDS (positive number).
 SUSPEND_AFTER_SECONDS = 300
 
+# User-selectable auto-suspension delays (in minutes), persisted in settings.json.
+# 0 disables automatic background suspension; the manual "suspend now" button
+# still works and lazy session restore still starts background tabs suspended.
+SUSPEND_MINUTES_CHOICES = (0, 1, 5, 15)
+DEFAULT_SUSPEND_MINUTES = 5
+
+
+def parse_suspend_minutes(value, default=DEFAULT_SUSPEND_MINUTES) -> int:
+    """Parse a suspend_minutes setting value, falling back on invalid input."""
+    try:
+        minutes = int(value)
+    except (TypeError, ValueError):
+        return default
+    if minutes in SUSPEND_MINUTES_CHOICES:
+        return minutes
+    return default
+
 
 def resolve_suspend_after_seconds(env_value=None) -> float:
     if env_value is None:
@@ -111,8 +128,15 @@ def resolve_suspend_after_seconds(env_value=None) -> float:
 
 
 def should_suspend_tab(suspended, is_current, is_private, is_home,
-                       playing_audio, last_viewed, now, suspend_after) -> bool:
-    """Pure decision for background tab suspension."""
+                       playing_audio, last_viewed, now, suspend_after,
+                       auto_enabled=True) -> bool:
+    """Pure decision for background tab suspension.
+
+    When auto_enabled is False (auto-suspension switched off), no background
+    tab is ever auto-suspended; the manual "suspend now" action is unaffected.
+    """
+    if not auto_enabled:
+        return False
     if suspended:
         return False
     if is_current or is_private or is_home or playing_audio:
@@ -120,6 +144,18 @@ def should_suspend_tab(suspended, is_current, is_private, is_home,
     if last_viewed is None:
         return False
     return (now - last_viewed) >= suspend_after
+
+
+def is_manual_suspend_eligible(suspended, is_current, is_private,
+                               is_home, playing_audio) -> bool:
+    """Pure eligibility for the manual "suspend all background tabs now" action.
+
+    Unlike auto-suspension this is independent of any timer: it still applies
+    even when auto-suspension is switched off, but never touches the current
+    tab, private tabs, home tabs or tabs currently playing audio.
+    """
+    return (not suspended and not is_current and not is_private
+            and not is_home and not playing_audio)
 
 
 def build_restore_plan(urls: list) -> list:
@@ -473,7 +509,8 @@ def validate_rules(rules: list) -> tuple:
 # ============================================================================
 
 def load_settings() -> dict:
-    default_settings = {"ad_blocking_enabled": True}
+    default_settings = {"ad_blocking_enabled": True,
+                        "suspend_minutes": DEFAULT_SUSPEND_MINUTES}
     if not SETTINGS_FILE.exists():
         return default_settings
     try:
@@ -765,7 +802,14 @@ class KBrowser(Gtk.Window):
         self._closed_tabs = []  # Stack of {"url": str, "title": str}
 
         # Background tab suspension state
-        self.suspend_after_seconds = resolve_suspend_after_seconds()
+        self.suspend_minutes = parse_suspend_minutes(self.settings.get("suspend_minutes"))
+        self.suspend_enabled = self.suspend_minutes > 0
+        self.suspend_after_seconds = self.suspend_minutes * 60.0
+        # Env override wins for tests (only ever enables suspension, never off).
+        env_value = os.environ.get("KBROWSER_SUSPEND_SECONDS")
+        if env_value:
+            self.suspend_after_seconds = resolve_suspend_after_seconds(env_value)
+            self.suspend_enabled = True
         self._suspend_timer_id = None
         self._destroyed = False
         self._resuming_tab_idx = None
@@ -1167,10 +1211,49 @@ class KBrowser(Gtk.Window):
         self.ad_block_toggle_btn.connect("toggled", self._on_ad_block_toggle)
         toolbar.pack_start(self.ad_block_toggle_btn, False, False, 0)
 
+        self._build_settings_menu(toolbar)
+
         find_btn = Gtk.Button.new_from_icon_name("edit-find-symbolic", Gtk.IconSize.BUTTON)
         find_btn.set_tooltip_text("Tìm trong trang (Ctrl+F)")
         find_btn.connect("clicked", self._on_find)
         toolbar.pack_start(find_btn, False, False, 0)
+
+    def _build_settings_menu(self, toolbar):
+        """⚙ settings menu: auto-suspension delay radio choices + suspend-now."""
+        self._updating_suspend_radio = True
+        self._suspend_radio = {}
+        try:
+            menu = Gtk.Menu()
+            group = []
+            for minutes, label in [(0, "Tắt ngủ đông"),
+                                   (1, "1 phút"),
+                                   (5, "5 phút"),
+                                   (15, "15 phút")]:
+                item = Gtk.RadioMenuItem.new_with_label(group, label)
+                group.append(item)
+                item.set_active(minutes == self.suspend_minutes)
+                menu.append(item)
+                self._suspend_radio[minutes] = item
+            menu.append(Gtk.SeparatorMenuItem())
+            self.suspend_now_item = Gtk.MenuItem.new_with_label("Cho tab nền ngủ ngay")
+            self.suspend_now_item.set_tooltip_text(
+                "Ngủ ngay mọi tab nền đủ điều kiện (không chạm tab đang xem, "
+                "tab riêng, tab trang chủ, tab đang phát âm thanh)")
+            self.suspend_now_item.connect("activate", self._on_suspend_all_now)
+            menu.append(self.suspend_now_item)
+            menu.show_all()
+        finally:
+            self._updating_suspend_radio = False
+
+        self.settings_menu_btn = Gtk.MenuButton.new()
+        icon = Gtk.Image.new_from_icon_name("preferences-system-symbolic", Gtk.IconSize.BUTTON)
+        self.settings_menu_btn.add(icon)
+        self.settings_menu_btn.set_tooltip_text("Cài đặt (ngủ đông tab nền)")
+        self.settings_menu_btn.set_popup(menu)
+        toolbar.pack_start(self.settings_menu_btn, False, False, 0)
+
+        for minutes, item in self._suspend_radio.items():
+            item.connect("toggled", self._on_suspend_radio_toggled, minutes)
 
     def _setup_completion(self):
         self.completion_store = Gtk.ListStore(str, str, bool)
@@ -1823,10 +1906,58 @@ function doSearch(e) {{
     def _start_suspend_timer(self):
         if self._suspend_timer_id is not None or self._destroyed:
             return
-        interval = max(1, int(min(15, self.suspend_after_seconds)))
+        if self.suspend_enabled:
+            interval = max(1, int(min(15, self.suspend_after_seconds)))
+        else:
+            # Auto-suspension switched off: keep the timer alive but idle so a
+            # later choice change can restart it, without waking up every second.
+            interval = 15
         self._suspend_timer_id = GLib.timeout_add_seconds(
             interval, self._check_suspend_tabs
         )
+
+    def _restart_suspend_timer(self):
+        if self._suspend_timer_id is not None:
+            GLib.source_remove(self._suspend_timer_id)
+            self._suspend_timer_id = None
+        self._start_suspend_timer()
+
+    def _on_suspend_radio_toggled(self, item, minutes):
+        if self._updating_suspend_radio:
+            return
+        if not item.get_active():
+            return
+        self._set_suspend_minutes(minutes)
+
+    def _set_suspend_minutes(self, minutes):
+        """Apply a new auto-suspension delay, persist it, restart the timer."""
+        if minutes == self.suspend_minutes:
+            return
+        self.suspend_minutes = minutes
+        self.suspend_after_seconds = minutes * 60.0
+        self.suspend_enabled = minutes > 0
+        self.settings["suspend_minutes"] = minutes
+        save_settings(self.settings)
+        self._restart_suspend_timer()
+        if minutes == 0:
+            self.status_label.set_text("Đã tắt ngủ đông tab nền")
+        else:
+            self.status_label.set_text(f"Ngủ đông tab nền sau {minutes} phút")
+
+    def _on_suspend_all_now(self, item):
+        self._suspend_all_background_tabs()
+
+    def _suspend_all_background_tabs(self):
+        """Manually suspend every eligible background tab right now."""
+        now = GLib.get_monotonic_time() / 1_000_000.0
+        count = 0
+        for idx in list(range(len(self.tabs))):
+            if self._maybe_suspend_tab(idx, now, force=True):
+                count += 1
+        if count:
+            self.status_label.set_text(f"Đã cho {count} tab nền ngủ ngay")
+        else:
+            self.status_label.set_text("Không có tab nền nào đủ điều kiện để ngủ")
 
     def _check_suspend_tabs(self):
         if self._destroyed:
@@ -1853,12 +1984,16 @@ function doSearch(e) {{
         if now is None:
             now = GLib.get_monotonic_time() / 1_000_000.0
         if force:
-            eligible = (not state.get("suspended")
-                        and not is_current
-                        and private_metadata is None
-                        and not state.get("is_home")
-                        and not playing_audio)
+            eligible = is_manual_suspend_eligible(
+                suspended=state.get("suspended", False),
+                is_current=is_current,
+                is_private=private_metadata is not None,
+                is_home=state.get("is_home", False),
+                playing_audio=playing_audio,
+            )
         else:
+            if not self.suspend_enabled:
+                return False
             eligible = should_suspend_tab(
                 suspended=state.get("suspended", False),
                 is_current=is_current,

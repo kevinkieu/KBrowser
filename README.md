@@ -17,7 +17,11 @@ Trình duyệt web nhẹ cho Linux Mint, sử dụng Python 3 + GTK3 + WebKit2GT
 - Persist cookies, localStorage, session
 
 ### Treo tab nền (tiết kiệm RAM)
-- Tab bình thường không được xem quá **5 phút** (`SUSPEND_AFTER_SECONDS = 300`; có thể đổi tạm khi test bằng biến môi trường `KBROWSER_SUSPEND_SECONDS`) sẽ bị gỡ hẳn WebView; URL, tiêu đề, favicon vẫn được giữ trong trạng thái tab
+- Tab bình thường không được xem quá **5 phút** (mặc định) sẽ bị gỡ hẳn WebView; URL, tiêu đề, favicon vẫn được giữ trong trạng thái tab
+- **Cấu hình qua menu ⚙ trên thanh công cụ**: chọn thời gian ngủ đông `Tắt ngủ đông` (0), `1 phút`, `5 phút` (mặc định) hoặc `15 phút`. Lựa chọn lưu vào `settings.json` (`suspend_minutes`), áp dụng ngay cho các bộ đếm đang chạy mà không cần khởi động lại
+- Khi chọn `Tắt ngủ đông`: không còn tự treo tab nền; nút `Cho tab nền ngủ ngay` trong cùng menu vẫn hoạt động và khôi phục phiên lười (các tab nền vẫn bắt đầu ở trạng thái treo) vẫn áp dụng
+- Nút `Cho tab nền ngủ ngay`: treo ngay mọi tab nền đủ điều kiện, không chạm tab đang xem, tab riêng, tab trang chủ, tab đang phát âm thanh
+- Biến môi trường `KBROWSER_SUSPEND_SECONDS` (chỉ dùng khi test) vẫn ghi đè giá trị thời gian; nếu đặt, tự ngủ đông luôn bật (chỉ ghi đè độ trễ, không tắt được bằng env)
 - Nhãn tab đang treo mờ đi, in nghiêng và có tiền tố `💤`; nội dung tab là trang giữ chỗ nhẹ
 - Chuyển tới hoặc bấm vào tab đang treo sẽ tạo lại WebView và tải lại URL; thanh địa chỉ hiện URL đã lưu ngay khi chọn tab (trước khi tải lại xong)
 - **Không bao giờ treo**: tab đang xem, tab riêng, tab trang chủ, tab đang phát âm thanh (`WebKitWebView.is_playing_audio()`). Lưu ý: API WebKit chỉ báo âm thanh, nên video đang phát nhưng đã tắt tiếng có thể bị coi là im và bị treo

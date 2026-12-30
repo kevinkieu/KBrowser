@@ -62,6 +62,66 @@ def test_resolve_suspend_seconds():
             os.environ["KBROWSER_SUSPEND_SECONDS"] = old
 
 
+def test_parse_suspend_minutes():
+    # Valid choices pass through
+    for minutes in kbrowser.SUSPEND_MINUTES_CHOICES:
+        assert kbrowser.parse_suspend_minutes(minutes) == minutes
+        assert kbrowser.parse_suspend_minutes(str(minutes)) == minutes
+    # Default when missing / invalid
+    assert kbrowser.parse_suspend_minutes(None) == kbrowser.DEFAULT_SUSPEND_MINUTES
+    assert kbrowser.parse_suspend_minutes("") == kbrowser.DEFAULT_SUSPEND_MINUTES
+    assert kbrowser.parse_suspend_minutes("abc") == kbrowser.DEFAULT_SUSPEND_MINUTES
+    assert kbrowser.parse_suspend_minutes("7") == kbrowser.DEFAULT_SUSPEND_MINUTES  # not a choice
+    assert kbrowser.parse_suspend_minutes("-1") == kbrowser.DEFAULT_SUSPEND_MINUTES
+    assert kbrowser.parse_suspend_minutes("3.5") == kbrowser.DEFAULT_SUSPEND_MINUTES
+    # Explicit default override
+    assert kbrowser.parse_suspend_minutes("99", default=15) == 15
+
+
+def test_suspend_off_disables_auto():
+    # Everything says "suspend", but auto-suspension is switched off.
+    assert kbrowser.should_suspend_tab(
+        suspended=False, is_current=False, is_private=False, is_home=False,
+        playing_audio=False, last_viewed=0.0, now=1000.0, suspend_after=300,
+        auto_enabled=False
+    ) is False
+    # With auto-suspension on, the same inputs do suspend.
+    assert kbrowser.should_suspend_tab(
+        suspended=False, is_current=False, is_private=False, is_home=False,
+        playing_audio=False, last_viewed=0.0, now=1000.0, suspend_after=300,
+        auto_enabled=True
+    ) is True
+
+
+def test_manual_suspend_eligibility():
+    # Eligible: a normal background tab.
+    assert kbrowser.is_manual_suspend_eligible(
+        suspended=False, is_current=False, is_private=False,
+        is_home=False, playing_audio=False
+    ) is True
+    # Never eligible: already suspended, current, private, home, or playing audio.
+    assert kbrowser.is_manual_suspend_eligible(
+        suspended=True, is_current=False, is_private=False,
+        is_home=False, playing_audio=False
+    ) is False
+    assert kbrowser.is_manual_suspend_eligible(
+        suspended=False, is_current=True, is_private=False,
+        is_home=False, playing_audio=False
+    ) is False
+    assert kbrowser.is_manual_suspend_eligible(
+        suspended=False, is_current=False, is_private=True,
+        is_home=False, playing_audio=False
+    ) is False
+    assert kbrowser.is_manual_suspend_eligible(
+        suspended=False, is_current=False, is_private=False,
+        is_home=True, playing_audio=False
+    ) is False
+    assert kbrowser.is_manual_suspend_eligible(
+        suspended=False, is_current=False, is_private=False,
+        is_home=False, playing_audio=True
+    ) is False
+
+
 def test_restore_plan_lazy():
     urls = ["https://a.example", "https://b.example", "https://c.example"]
     plan = kbrowser.build_restore_plan(urls)
