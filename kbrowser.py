@@ -2377,12 +2377,11 @@ function doSearch(e) {{
             
             self.bookmarks_bar.pack_start(btn, False, False, 0)
         
+        self.bookmarks_bar.show_all()
         if len(bookmarks) > visible_count:
             self.bookmarks_overflow_btn.show()
         else:
             self.bookmarks_overflow_btn.hide()
-        
-        self.bookmarks_bar.show_all()
 
     def _on_bookmark_btn_press(self, btn, event, url):
         if event.button == 2 or (event.button == 1 and event.state & Gdk.ModifierType.CONTROL_MASK):
