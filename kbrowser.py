@@ -10,6 +10,7 @@ Features added:
 
 import os
 import sys
+import time
 import json
 import argparse
 from pathlib import Path
@@ -37,6 +38,19 @@ APP_NAME = "KBrowser"
 APP_ID = "io.github.kevinkieu.KBrowser"
 
 DATA_DIR = Path.home() / ".local" / "share" / "kbrowser"
+
+DEBUG_LOG = DATA_DIR / "debug.log"
+
+def _debug_log(msg):
+    """Append one line to debug.log (capped); never raise."""
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        if DEBUG_LOG.exists() and DEBUG_LOG.stat().st_size > 512_000:
+            DEBUG_LOG.write_text("")
+        with DEBUG_LOG.open("a", encoding="utf-8") as fh:
+            fh.write(f"{time.strftime('%H:%M:%S')} {msg}\n")
+    except OSError:
+        pass
 CACHE_DIR = Path.home() / ".cache" / "kbrowser"
 SESSION_FILE = DATA_DIR / "tabs.json"
 SETTINGS_FILE = DATA_DIR / "settings.json"
@@ -249,6 +263,9 @@ YOUTUBE_AD_SKIP_SCRIPT = r"""
         ytd-promoted-sparkles-web-renderer { display: none !important; }\
         ytd-display-ad-renderer { display: none !important; }\
         ytd-companion-slot-renderer { display: none !important; }\
+        ytd-rich-item-renderer:has(ytd-ad-slot-renderer) { display: none !important; }\
+        ytd-in-feed-ad-layout-renderer { display: none !important; }\
+        ytd-banner-promo-renderer { display: none !important; }\
     ';
     document.head.appendChild(style);
     
@@ -1421,6 +1438,7 @@ class KBrowser(Gtk.Window):
         webview.connect("notify::title", self._on_title_changed)
         webview.connect("notify::favicon", self._on_favicon_changed)
         webview.connect("load-changed", load_changed_cb)
+        webview.connect("web-process-terminated", self._on_web_process_terminated)
         webview.connect("notify::uri", self._on_uri_changed)
         webview.connect("decide-policy", self._on_decide_policy)
         webview.connect("create", self._on_webview_create)
@@ -2750,10 +2768,14 @@ function doSearch(e) {{
         elif event == WebKit2.InsecureContentEvent.MIXED_CONTENT_FORMS:
             self.status_label.set_text("Biểu mẫu không an toàn được phát hiện")
 
+    def _on_web_process_terminated(self, webview, reason):
+        _debug_log(f"web-process-terminated reason={reason} uri={webview.get_uri()}")
+
     def _on_decide_policy(self, webview, decision, decision_type):
         if decision_type == WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
             # Set autoplay policy before the page loads (uri-changed is too late).
             uri = decision.get_request().get_uri()
+            _debug_log(f"nav type={decision.get_navigation_type()} uri={uri}")
             host = urlparse(uri).hostname or "" if uri else ""
             webview.get_settings().set_media_playback_requires_user_gesture(
                 not (host == "youtube.com" or host.endswith(".youtube.com"))
