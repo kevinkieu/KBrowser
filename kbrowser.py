@@ -2666,6 +2666,12 @@ function doSearch(e) {{
 
     def _on_uri_changed(self, webview, param):
         uri = webview.get_uri()
+        # YouTube may autoplay (owner listens to music there); other sites
+        # still need a user gesture so background tabs stay quiet.
+        host = urlparse(uri).hostname or "" if uri else ""
+        webview.get_settings().set_media_playback_requires_user_gesture(
+            not (host == "youtube.com" or host.endswith(".youtube.com"))
+        )
         tab_idx = next((i for i, t in enumerate(self.tabs) if t[0] is webview), -1)
         if tab_idx >= 0 and uri:
             state = self.tabs[tab_idx][6]
@@ -2746,6 +2752,12 @@ function doSearch(e) {{
 
     def _on_decide_policy(self, webview, decision, decision_type):
         if decision_type == WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
+            # Set autoplay policy before the page loads (uri-changed is too late).
+            uri = decision.get_request().get_uri()
+            host = urlparse(uri).hostname or "" if uri else ""
+            webview.get_settings().set_media_playback_requires_user_gesture(
+                not (host == "youtube.com" or host.endswith(".youtube.com"))
+            )
             tab_idx = self.notebook.page_num(webview)
             self._reset_idle_timer(tab_idx)
         elif decision_type == WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION:

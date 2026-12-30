@@ -29,7 +29,7 @@ Trình duyệt web nhẹ cho Linux Mint, sử dụng Python 3 + GTK3 + WebKit2GT
 - Tab treo vẫn đóng được (Ctrl+W/nút đóng), vào stack khôi phục tab đã đóng (Ctrl+Shift+Z), được lưu trong `tabs.json` để khôi phục phiên; dấu trang và lịch sử không bị ảnh hưởng
 - **Tắt page cache** (`set_enable_page_cache(False)`) trên mọi WebView để bớt RAM; đánh đổi: nút Lùi/Tới có thể phải tải lại trang từ mạng thay vì lấy từ bộ nhớ đệm
 - **Cache đĩa**: đặt cache model của WebKit về `DOCUMENT_BROWSER` (chế độ nhỏ nhất), cache nằm ở `~/.cache/kbrowser/`. WebKitGTK không có API giới hạn dung lượng cache theo byte, nên KBrowser tự dọn các file cache cũ lúc khởi động để giữ thư mục cache tối đa khoảng 100 MB
-- **Chặn tự phát media nền**: bật `set_media_playback_requires_user_gesture(True)` trên mọi WebView (kể cả tab riêng) — video/âm thanh chỉ phát sau khi người dùng bấm; YouTube click-to-play và script tua quảng cáo không đổi
+- **Chặn tự phát media nền**: video/âm thanh chỉ phát sau khi người dùng bấm, trừ youtube.com được tự phát như cũ (nghe nhạc, qua quảng cáo không cần bấm Play); script tua quảng cáo không đổi
 
 ### Tab riêng (Private Tab)
 - Tạo tab riêng bằng Ctrl+Shift+T hoặc nút toolbar (tooltip "Tab riêng")
